@@ -97,6 +97,23 @@ static void arena_destroy(CmmArena *a) {
 
 void *cmm_alloc(size_t n) { return arena_alloc(t_cur, n); }
 
+/* ---- explicit regions -------------------------------------------------------------------------------
+ * For long-lived state that is mutated for hours (editors, servers). Everything stored into a container
+ * that lives in a region stays there until the region is freed, so replaced values are never reclaimed.
+ * A program can instead create a region, build its state inside it, and periodically "compact": copy the
+ * live state into a fresh region and free the old one.
+ *   r = cmm_region_new();  prev = cmm_region_enter(r);  ...allocate...;  cmm_region_leave(prev);
+ *   cmm_region_bytes(r) tells how much the region holds; cmm_region_free(r) releases it.        */
+void *cmm_region_new(void) { return (void *)arena_create(NULL); }
+void *cmm_region_enter(void *r) { CmmArena *prev = t_cur; t_cur = (CmmArena *)r; return (void *)prev; }
+void cmm_region_leave(void *prev) { t_cur = (CmmArena *)prev; }
+void cmm_region_free(void *r) { if (r && (CmmArena *)r != t_cur) arena_destroy((CmmArena *)r); }
+size_t cmm_region_bytes(void *r) {
+    size_t n = 0;
+    for (ArenaBlock *b = ((CmmArena *)r)->blocks; b; b = b->next) n += b->used;
+    return n;
+}
+
 /* ---- CMM_DEBUG: startup banner + crash handler (debug builds only) ---- */
 #ifdef CMM_DEBUG
 #include <signal.h>

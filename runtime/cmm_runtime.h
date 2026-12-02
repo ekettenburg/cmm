@@ -99,6 +99,13 @@ struct CmmSocket {
 void  cmm_init(void);
 void *cmm_alloc(size_t n);
 
+/* ---- explicit regions (long-lived state that can be compacted) ---- */
+void  *cmm_region_new(void);
+void  *cmm_region_enter(void *r);     /* make r the current allocation region; returns the previous one */
+void   cmm_region_leave(void *prev);  /* restore it */
+void   cmm_region_free(void *r);
+size_t cmm_region_bytes(void *r);
+
 /* ---- per-function regions (memory reclaim) ---- */
 void      cmm_frame_enter(void);            /* push a fresh region          */
 CmmValue cmm_frame_leave(CmmValue ret);   /* relocate ret to parent, free */
