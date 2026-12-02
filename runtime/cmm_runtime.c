@@ -821,7 +821,7 @@ CmmValue cmm_dict_length(CmmValue d){ return cmm_int(d.tag==CV_DICT?(int64_t)d.d
 
 /* Data delegates to dict behaviour */
 CmmValue cmm_data_get(CmmValue d, CmmValue k){ return cmm_index_get(d,k); }
-CmmValue cmm_data_set(CmmValue d, CmmValue k, CmmValue v){ if(d.tag==CV_DICT) dict_put(d.dict,k,copy_into(v,d.dict->arena)); return cmm_empty(); }   /* copy into the dict's region, like cmm_dict_set (fixes dangling refs after the caller frame is freed) */
+CmmValue cmm_data_set(CmmValue d, CmmValue k, CmmValue v){ if(d.tag==CV_LIST) return cmm_list_set(d,k,v); if(d.tag==CV_DICT) dict_put(d.dict,k,copy_into(v,d.dict->arena)); return cmm_empty(); }   /* copy into the dict's region, like cmm_dict_set (fixes dangling refs after the caller frame is freed) */
 CmmValue cmm_data_has(CmmValue d, CmmValue k){ return cmm_dict_has(d,k); }
 CmmValue cmm_data_length(CmmValue d){
     if (d.tag==CV_DICT) return cmm_int((int64_t)d.dict->len);
