@@ -1,0 +1,32 @@
+class Response;
+
+// Builds the Data shape Server.respond (and Serve.respond / Lambda.success
+// directly) expect: { statusCode, headers, body }. Pairs with Request.* so a
+// handler only ever touches Data, never hand-rolls JSON strings.
+
+fn json(status: Int, body: Data) -> Data {
+    b = Json.encode(body);
+    r = {"statusCode": status, "headers": {"content-type": "application/json"}, "body": b};
+    return r;
+}
+
+fn text(status: Int, body: String) -> Data {
+    r = {"statusCode": status, "headers": {"content-type": "text/plain"}, "body": body};
+    return r;
+}
+
+fn html(status: Int, body: String) -> Data {
+    r = {"statusCode": status, "headers": {"content-type": "text/html"}, "body": body};
+    return r;
+}
+
+fn redirect(url: String, status: Int) -> Data {
+    r = {"statusCode": status, "headers": {"location": url}, "body": ""};
+    return r;
+}
+
+// Escape hatch for a custom status/body/headers combination not covered above.
+fn withHeaders(status: Int, body: String, headers: Data) -> Data {
+    r = {"statusCode": status, "headers": headers, "body": body};
+    return r;
+}

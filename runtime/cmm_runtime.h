@@ -105,6 +105,10 @@ void  *cmm_region_enter(void *r);     /* make r the current allocation region; r
 void   cmm_region_leave(void *prev);  /* restore it */
 void   cmm_region_free(void *r);
 size_t cmm_region_bytes(void *r);
+/* Fatal runtime error (programmer error, not a recoverable absence): prints
+ * "cmm: <message>\n" to stderr and exits nonzero. Used for cmm_list_get_checked
+ * and any other trap that should never be reachable in a correct program. */
+void cmm_panic(const char *fmt, ...);
 
 /* ---- per-function regions (memory reclaim) ---- */
 void      cmm_frame_enter(void);            /* push a fresh region          */
@@ -188,6 +192,10 @@ CmmValue cmm_identity(CmmValue s);
 CmmValue cmm_list_add(CmmValue l, CmmValue v);
 CmmValue cmm_list_remove(CmmValue l, CmmValue idx);
 CmmValue cmm_list_get(CmmValue l, CmmValue idx);
+/* Indexing is an assertion, not a query: out-of-range is a programmer error
+ * and traps (see cmm_panic), it never returns the absent value. Used for
+ * both List.get(i) and `list[i]` -- Dict/Data indexing stays lenient. */
+CmmValue cmm_list_get_checked(CmmValue l, CmmValue idx);
 CmmValue cmm_list_set(CmmValue l, CmmValue idx, CmmValue v);
 CmmValue cmm_list_length(CmmValue l);
 CmmValue cmm_list_contains(CmmValue l, CmmValue v);
@@ -259,6 +267,9 @@ CmmValue cmm_data_path(CmmValue d, CmmValue path);
 
 /* ---- Socket / Http ---- */
 CmmValue cmm_socket_connect(CmmValue host, CmmValue port);
+CmmValue cmm_socket_listen(CmmValue port);
+CmmValue cmm_socket_listen_any(CmmValue port);
+CmmValue cmm_socket_accept(CmmValue sock);
 CmmValue cmm_socket_write(CmmValue sock, CmmValue data);
 CmmValue cmm_socket_read(CmmValue sock, CmmValue n);
 CmmValue cmm_socket_readall(CmmValue sock);
@@ -272,6 +283,8 @@ CmmValue cmm_date_date(CmmValue fmt, CmmValue epoch);
 CmmValue cmm_date_gmdate(CmmValue fmt, CmmValue epoch);
 CmmValue cmm_req_parse(CmmValue evstr);
 CmmValue cmm_serve_listen(CmmValue port);
+CmmValue cmm_serve_listen_any(CmmValue port);
+CmmValue cmm_serve_listen_tls(CmmValue port, CmmValue certPem, CmmValue keyDer);
 CmmValue cmm_serve_next(void);
 CmmValue cmm_serve_respond(CmmValue resp);
 CmmValue cmm_mysql_connect(CmmValue host, CmmValue port, CmmValue user, CmmValue pass, CmmValue db);
@@ -289,6 +302,7 @@ CmmValue cmm_preg_replace(CmmValue pattern, CmmValue replacement, CmmValue subje
 CmmValue cmm_preg_split(CmmValue pattern, CmmValue subject);
 CmmValue cmm_preg_quote(CmmValue str);
 CmmValue cmm_crypto_sha256hex(CmmValue data);
+CmmValue cmm_crypto_sha256_raw(CmmValue data);
 CmmValue cmm_crypto_sha1hex(CmmValue data);
 CmmValue cmm_crypto_hmac_sha256(CmmValue key, CmmValue data);
 CmmValue cmm_crypto_hmac_sha256_hex(CmmValue key, CmmValue data);
@@ -299,6 +313,11 @@ CmmValue cmm_crypto_hex(CmmValue data);
 CmmValue cmm_crypto_random_hex(CmmValue nbytes);
 CmmValue cmm_base64_encode(CmmValue data);
 CmmValue cmm_base64_decode(CmmValue data);
+CmmValue cmm_base64_encode_url(CmmValue data);
+CmmValue cmm_cert_gen_key_ec(void);
+CmmValue cmm_cert_pub_jwk(CmmValue keyDer);
+CmmValue cmm_cert_jws_sign_es256(CmmValue keyDer, CmmValue signingInput);
+CmmValue cmm_cert_csr_der(CmmValue keyDer, CmmValue domainsCsv);
 CmmValue cmm_sys_exit(CmmValue code);
 CmmValue cmm_sys_run(CmmValue cmd);
 CmmValue cmm_sys_shell(CmmValue cmd);
@@ -307,6 +326,7 @@ void cmm_set_args(int argc, char **argv);
 CmmValue cmm_sys_args(void);
 CmmValue cmm_sys_cwd(void);
 CmmValue cmm_sys_chdir(CmmValue path);
+CmmValue cmm_sys_sleep(CmmValue ms);
 CmmValue cmm_lambda_next(void);
 CmmValue cmm_lambda_success(CmmValue body);
 CmmValue cmm_lambda_failure(CmmValue type, CmmValue msg);

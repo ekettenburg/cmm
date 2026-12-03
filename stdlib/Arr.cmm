@@ -13,16 +13,23 @@ fn range(start: Int, end: Int) -> List[Int] {
     return out;
 }
 
-fn first(items: List[Data]) -> Data {
-    x = items.get(0);
-    return x;
+fn first(items: List[Data]) -> Data? {
+    result: Data?;
+    n = items.length();
+    if (n > 0) {
+        result = items.get(0);
+    }
+    return result;
 }
 
-fn last(items: List[Data]) -> Data {
+fn last(items: List[Data]) -> Data? {
+    result: Data?;
     n = items.length();
-    i = (n - 1);
-    x = items.get(i);
-    return x;
+    if (n > 0) {
+        i = (n - 1);
+        result = items.get(i);
+    }
+    return result;
 }
 
 fn isEmpty(items: List[Data]) -> Bool {

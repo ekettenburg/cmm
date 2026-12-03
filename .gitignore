@@ -1,0 +1,26 @@
+# Build outputs from bootstrap/build_cmm.sh and build_cmm.bat.
+# bootstrap/cmm.c is checked-in source (self-hosted compiler) and is NOT ignored.
+/bootstrap/cmm
+/bootstrap/cmm.exe
+/bootstrap/embed_tool
+/bootstrap/embed_tool.exe
+/bootstrap/embedded_runtime.h
+*.pdb
+*.ilk
+
+# Compiled .cmm programs (build.sh/build.bat produce an executable named
+# after the source file, with no extension on POSIX or .exe on Windows).
+*.exe
+
+# Python
+__pycache__/
+*.pyc
+
+# VS Code extension packaging
+editor/vscode/node_modules/
+editor/vscode/*.vsix
+
+# Editor / OS cruft
+.vscode/
+.DS_Store
+Thumbs.db

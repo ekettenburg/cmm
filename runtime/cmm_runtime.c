@@ -14,6 +14,7 @@
   #include <winsock2.h>
   #include <ws2tcpip.h>
   #include <wincrypt.h>
+  #include <windows.h>
 #endif
 #include "cmm_runtime.h"
 
@@ -24,6 +25,18 @@
 #include <math.h>
 #include <time.h>
 #include <ctype.h>
+#include <stdarg.h>
+
+void cmm_panic(const char *fmt, ...){
+    va_list ap;
+    fflush(stdout);
+    fprintf(stderr, "cmm: ");
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "\n");
+    exit(1);
+}
 
 /* ======================================================================== */
 /* Region allocator. Each function call runs in its own region (arena); the  */
@@ -776,11 +789,17 @@ CmmValue cmm_string_replace(CmmValue s, CmmValue a, CmmValue b){
 }
 CmmValue cmm_string_toint(CmmValue s){
     if (s.tag!=CV_STRING) return cmm_int(as_int(s));
-    return cmm_int((int64_t)strtoll(s.s->data,NULL,10));
+    char *end;
+    long long v = strtoll(s.s->data, &end, 10);
+    if (end == s.s->data) return cmm_empty();   /* nothing numeric found at all */
+    return cmm_int((int64_t)v);
 }
 CmmValue cmm_string_tofloat(CmmValue s){
     if (s.tag!=CV_STRING) return cmm_float(as_double(s));
-    return cmm_float(strtod(s.s->data,NULL));
+    char *end;
+    double v = strtod(s.s->data, &end);
+    if (end == s.s->data) return cmm_empty();   /* nothing numeric found at all */
+    return cmm_float(v);
 }
 CmmValue cmm_identity(CmmValue s){ return s; }
 
@@ -798,6 +817,13 @@ CmmValue cmm_list_remove(CmmValue l, CmmValue idx){
     return cmm_empty();
 }
 CmmValue cmm_list_get(CmmValue l, CmmValue idx){ return cmm_index_get(l,idx); }
+CmmValue cmm_list_get_checked(CmmValue l, CmmValue idx){
+    int64_t i = as_int(idx);
+    size_t len = (l.tag==CV_LIST && l.list) ? l.list->len : 0;
+    if (l.tag!=CV_LIST || i<0 || (size_t)i>=len)
+        cmm_panic("index %lld out of range (length %zu)", (long long)i, len);
+    return l.list->items[i];
+}
 CmmValue cmm_list_set(CmmValue l, CmmValue idx, CmmValue v){ cmm_index_set(l,idx,v); return cmm_empty(); }
 CmmValue cmm_list_length(CmmValue l){ return cmm_int(l.tag==CV_LIST?(int64_t)l.list->len:0); }
 CmmValue cmm_list_contains(CmmValue l, CmmValue v){
@@ -1076,6 +1102,10 @@ CmmValue cmm_date_gmdate(CmmValue fmt, CmmValue epoch){
   #include "mbedtls/entropy.h"
   #include "mbedtls/ctr_drbg.h"
   #include "mbedtls/x509_crt.h"
+  #include "mbedtls/x509_csr.h"
+  #include "mbedtls/pk.h"
+  #include "mbedtls/ecp.h"
+  #include "mbedtls/ecdsa.h"
   #include "mbedtls/sha256.h"
   #include "mbedtls/md.h"
 #ifndef CMM_TLS_NO_VERIFY
@@ -1115,6 +1145,74 @@ CmmValue cmm_date_gmdate(CmmValue fmt, CmmValue epoch){
 #endif
       mbedtls_ssl_conf_rng(&g_tls_conf, mbedtls_ctr_drbg_random, &g_tls_drbg);
       g_tls_ready = 1;
+  }
+
+  /* ---- server-side TLS (production server + local Serve.listenTls) ----
+     Own-cert-only (no client auth), TLS 1.2, mirroring the client config
+     above but with MBEDTLS_SSL_IS_SERVER and a loaded cert chain + key
+     instead of a CA store. One shared config; reconfiguring (e.g. after an
+     ACME renewal) frees and rebuilds it. */
+  static int g_tls_srv_ready = 0;
+  static mbedtls_x509_crt   g_tls_srv_cert;
+  static mbedtls_pk_context g_tls_srv_key;
+  static mbedtls_ssl_config g_tls_srv_conf;
+  /* certPem: PEM cert chain (leaf first); keyDer: DER private key (SEC1/PKCS8,
+     as produced by Cert.genKeyEc). Returns 1 on success. */
+  static int cmm_tls_srv_configure(const char *certPem, size_t certLen,
+                                   const char *keyDer, size_t keyLen){
+      cmm_tls_init();   /* reuse the entropy/drbg seeding */
+      if (g_tls_srv_ready){
+          mbedtls_x509_crt_free(&g_tls_srv_cert);
+          mbedtls_pk_free(&g_tls_srv_key);
+          mbedtls_ssl_config_free(&g_tls_srv_conf);
+          g_tls_srv_ready = 0;
+      }
+      mbedtls_x509_crt_init(&g_tls_srv_cert);
+      mbedtls_pk_init(&g_tls_srv_key);
+      mbedtls_ssl_config_init(&g_tls_srv_conf);
+      /* +1: PEM parsing requires buflen to include the terminating NUL;
+         CmmString data is always NUL-terminated at ->data[len]. */
+      if (mbedtls_x509_crt_parse(&g_tls_srv_cert,
+              (const unsigned char*)certPem, certLen+1) != 0) return 0;
+      if (mbedtls_pk_parse_key(&g_tls_srv_key,
+              (const unsigned char*)keyDer, keyLen, NULL, 0,
+              mbedtls_ctr_drbg_random, &g_tls_drbg) != 0) return 0;
+      mbedtls_ssl_config_defaults(&g_tls_srv_conf, MBEDTLS_SSL_IS_SERVER,
+                                  MBEDTLS_SSL_TRANSPORT_STREAM,
+                                  MBEDTLS_SSL_PRESET_DEFAULT);
+      mbedtls_ssl_conf_rng(&g_tls_srv_conf, mbedtls_ctr_drbg_random, &g_tls_drbg);
+      if (mbedtls_ssl_conf_own_cert(&g_tls_srv_conf, &g_tls_srv_cert, &g_tls_srv_key) != 0)
+          return 0;
+      g_tls_srv_ready = 1;
+      return 1;
+  }
+  /* A handshaken server connection: bundles the ssl context with its own bio
+     (rather than reaching into mbedtls_ssl_context's private p_bio field) so
+     both can be freed together with no private-field access needed. */
+  typedef struct { mbedtls_ssl_context ssl; mbedtls_net_context net; } CmmSrvTls;
+  /* Per-connection server handshake over an already-accepted fd. Returns a
+     heap-allocated, handshaken context on success (caller owns it and must
+     pass it to cmm_tls_srv_close), or NULL on failure (caller should just
+     close the raw fd itself). */
+  static CmmSrvTls *cmm_tls_srv_accept(sockfd_t fd){
+      if (!g_tls_srv_ready) return NULL;
+      CmmSrvTls *c=(CmmSrvTls*)malloc(sizeof *c);
+      mbedtls_ssl_init(&c->ssl);
+      c->net.fd=(int)fd;
+      if (mbedtls_ssl_setup(&c->ssl, &g_tls_srv_conf)!=0){ mbedtls_ssl_free(&c->ssl); free(c); return NULL; }
+      mbedtls_ssl_set_bio(&c->ssl, &c->net, mbedtls_net_send, mbedtls_net_recv, NULL);
+      int hs;
+      while ((hs=mbedtls_ssl_handshake(&c->ssl))!=0){
+          if (hs!=MBEDTLS_ERR_SSL_WANT_READ && hs!=MBEDTLS_ERR_SSL_WANT_WRITE){
+              mbedtls_ssl_free(&c->ssl); free(c); return NULL; }
+      }
+      return c;
+  }
+  static void cmm_tls_srv_close(CmmSrvTls *c){
+      if (!c) return;
+      mbedtls_ssl_close_notify(&c->ssl);
+      mbedtls_ssl_free(&c->ssl);
+      free(c);
   }
 #endif
 
@@ -1357,6 +1455,50 @@ CmmValue cmm_socket_connect(CmmValue host, CmmValue port){
     if (fd==SOCK_BAD) return cmm_empty();
     return make_socket(fd);
 }
+/* Shared bind+listen setup for every listening socket in the runtime (plain
+   Socket, Serve's dev listener, Serve's production listener). anyIface=0
+   binds 127.0.0.1 only (loopback, not network-exposed); anyIface=1 binds
+   0.0.0.0 (real network-facing, for production use). */
+static sockfd_t bind_listen(int port, int anyIface){
+    sockfd_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd==SOCK_BAD) return SOCK_BAD;
+    int yes=1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof yes);
+    struct sockaddr_in a; memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(anyIface ? INADDR_ANY : INADDR_LOOPBACK);
+    a.sin_port = htons((unsigned short)port);
+    if (bind(fd, (struct sockaddr*)&a, sizeof a)!=0) { CLOSESOCK(fd); return SOCK_BAD; }
+    if (listen(fd, 16)!=0) { CLOSESOCK(fd); return SOCK_BAD; }
+    return fd;
+}
+/* Bind + listen on 127.0.0.1:port (loopback only -- not exposed to the
+   network) so a cmm program can build its own server, not just the one
+   Lambda-Function-URL-shaped listener Serve.* is hardcoded for. */
+CmmValue cmm_socket_listen(CmmValue port){
+    int p = (port.tag==CV_INT) ? (int)port.i : atoi(cmm_to_string(port)->data);
+    sockfd_t fd = bind_listen(p, 0);
+    if (fd==SOCK_BAD) return cmm_empty();
+    return make_socket(fd);
+}
+/* Same, but binds 0.0.0.0 -- real network-facing. Used for things a plain
+   dev listener doesn't cover: the HTTP->HTTPS redirect listener and the
+   ACME HTTP-01 challenge responder, both built entirely in cmm on top of
+   this + accept/read/write/close. */
+CmmValue cmm_socket_listen_any(CmmValue port){
+    int p = (port.tag==CV_INT) ? (int)port.i : atoi(cmm_to_string(port)->data);
+    sockfd_t fd = bind_listen(p, 1);
+    if (fd==SOCK_BAD) return cmm_empty();
+    return make_socket(fd);
+}
+/* Block until a client connects to a listening socket; return the new
+   per-connection Socket (the listening socket itself stays open for more). */
+CmmValue cmm_socket_accept(CmmValue sock){
+    if (sock.tag!=CV_SOCKET || !sock.sock || !sock.sock->open) return cmm_empty();
+    sockfd_t lfd = (sockfd_t)sock.sock->fd;
+    sockfd_t c = accept(lfd, NULL, NULL);
+    if (c==SOCK_BAD) return cmm_empty();
+    return make_socket(c);
+}
 CmmValue cmm_socket_write(CmmValue sock, CmmValue data){
     if (sock.tag!=CV_SOCKET || !sock.sock || !sock.sock->open) return cmm_bool(0);
     CmmString *s = cmm_to_string(data);
@@ -1457,10 +1599,10 @@ static CmmValue http_body(CmmValue resp){
 static CmmValue http_exchange_plain(const char *host, int port,
                                      const char *req, size_t reqlen){
     sockfd_t fd = tcp_connect(host, port);
-    if (fd==SOCK_BAD) return cmm_str("");
+    if (fd==SOCK_BAD) return cmm_empty();
     size_t sent=0;
     while (sent<reqlen){ int w=(int)send(fd, req+sent, (int)(reqlen-sent), 0);
-        if (w<=0){ CLOSESOCK(fd); return cmm_str(""); } sent+=(size_t)w; }
+        if (w<=0){ CLOSESOCK(fd); return cmm_empty(); } sent+=(size_t)w; }
     SB b; sb_init(&b); char chunk[4096]; int r;
     while ((r=(int)recv(fd,chunk,sizeof chunk,0))>0) sb_putn(&b,chunk,(size_t)r);
     CLOSESOCK(fd);
@@ -1472,24 +1614,24 @@ static CmmValue http_exchange_tls(const char *host, int port,
                                    const char *req, size_t reqlen){
     cmm_tls_init();
     sockfd_t fd = tcp_connect(host, port);
-    if (fd==SOCK_BAD) return cmm_str("");
+    if (fd==SOCK_BAD) return cmm_empty();
     mbedtls_ssl_context ssl; mbedtls_ssl_init(&ssl);
     mbedtls_net_context net; net.fd = (int)fd;
     if (mbedtls_ssl_setup(&ssl, &g_tls_conf)!=0){
-        mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_str(""); }
+        mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_empty(); }
     mbedtls_ssl_set_hostname(&ssl, host);   /* SNI + verified against cert */
     mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, NULL);
     int hs;
     while ((hs=mbedtls_ssl_handshake(&ssl))!=0){
         if (hs!=MBEDTLS_ERR_SSL_WANT_READ && hs!=MBEDTLS_ERR_SSL_WANT_WRITE){
-            mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_str(""); } }
+            mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_empty(); } }
     if (mbedtls_ssl_get_verify_result(&ssl)!=0 && getenv("CMMC_TLS_INSECURE")==NULL){
-        mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_str(""); }
+        mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_empty(); }
     size_t sent=0;
     while (sent<reqlen){
         int w=mbedtls_ssl_write(&ssl,(const unsigned char*)req+sent,reqlen-sent);
         if (w<=0){ if(w==MBEDTLS_ERR_SSL_WANT_WRITE) continue;
-            mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_str(""); }
+            mbedtls_ssl_free(&ssl); CLOSESOCK(fd); return cmm_empty(); }
         sent+=(size_t)w; }
     SB b; sb_init(&b); unsigned char chunk[4096]; int r;
     while ((r=mbedtls_ssl_read(&ssl,chunk,sizeof chunk))>0) sb_putn(&b,(char*)chunk,(size_t)r);
@@ -1504,7 +1646,7 @@ static CmmValue http_exchange(int https, const char *host, int port,
 #ifdef CMM_HAVE_TLS
         return http_exchange_tls(host, port, req, reqlen);
 #else
-        return cmm_str("");   /* https requested but TLS not compiled in */
+        return cmm_empty();   /* https requested but TLS not compiled in */
 #endif
     }
     return http_exchange_plain(host, port, req, reqlen);
@@ -1513,7 +1655,7 @@ static CmmValue http_exchange(int https, const char *host, int port,
 CmmValue cmm_http_get(CmmValue url){
     char host[256]; int port; int https; const char *path;
     if (!url_split(cmm_to_string(url)->data, &https, host, sizeof host, &port, &path))
-        return cmm_str("");
+        return cmm_empty();
     char req[1024];
     int n = snprintf(req,sizeof req,
         "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lang/1.0\r\nConnection: close\r\n\r\n",
@@ -1524,7 +1666,7 @@ CmmValue cmm_http_get(CmmValue url){
 CmmValue cmm_http_post(CmmValue url, CmmValue body){
     char host[256]; int port; int https; const char *path;
     if (!url_split(cmm_to_string(url)->data, &https, host, sizeof host, &port, &path))
-        return cmm_str("");
+        return cmm_empty();
     CmmString *b = cmm_to_string(body);
     SB req; sb_init(&req); char line[512];
     snprintf(line,sizeof line,
@@ -1650,12 +1792,22 @@ CmmValue cmm_sys_cwd(void){
 CmmValue cmm_sys_chdir(CmmValue path){
     return cmm_bool(CMM_CHDIR(cmm_to_string(path)->data) == 0);
 }
+CmmValue cmm_sys_sleep(CmmValue ms){
+    long n=(long)as_int(ms); if(n<0) n=0;
+#ifdef _WIN32
+    Sleep((DWORD)n);
+#else
+    struct timespec ts; ts.tv_sec=n/1000; ts.tv_nsec=(long)(n%1000)*1000000L;
+    nanosleep(&ts,NULL);
+#endif
+    return cmm_empty();
+}
 
 /* method, url, headers (List[String] of "Key: Value"), body (""=none) */
 CmmValue cmm_http_request(CmmValue method, CmmValue url, CmmValue headers, CmmValue body){
     char host[256]; int port; int https; const char *path;
     if(!url_split(cmm_to_string(url)->data,&https,host,sizeof host,&port,&path))
-        return cmm_str("");
+        return cmm_empty();
     const char *m=cmm_to_string(method)->data;
     CmmString *b=cmm_to_string(body);
     SB req; sb_init(&req); char line[1024];
@@ -2845,12 +2997,29 @@ static void cx_b64_decode(SB *out,const char *p,size_t n){
     for(size_t i=0;i<n;i++){ int c=T[(unsigned char)p[i]]; if(c<0)continue;
         acc=(acc<<6)|c; bits+=6; if(bits>=8){ bits-=8; char ch=(char)((acc>>bits)&0xFF); sb_putn(out,&ch,1); } }
 }
+/* base64url (RFC 4648 sec 5): '+'/'/' -> '-'/'_', no '=' padding. JOSE/JWS
+   (and ACME, which is built on JOSE) uses this exclusively. */
+static void cx_b64url_encode(SB *out,const unsigned char *p,size_t n){
+    static const char B[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    size_t i=0; char q[4];
+    for(;i+3<=n;i+=3){ uint32_t v=(p[i]<<16)|(p[i+1]<<8)|p[i+2];
+        q[0]=B[(v>>18)&63];q[1]=B[(v>>12)&63];q[2]=B[(v>>6)&63];q[3]=B[v&63]; sb_putn(out,q,4); }
+    if(n-i==1){ uint32_t v=p[i]<<16; q[0]=B[(v>>18)&63];q[1]=B[(v>>12)&63]; sb_putn(out,q,2); }
+    else if(n-i==2){ uint32_t v=(p[i]<<16)|(p[i+1]<<8); q[0]=B[(v>>18)&63];q[1]=B[(v>>12)&63];q[2]=B[(v>>6)&63]; sb_putn(out,q,3); }
+}
 
 /* ---- Crypto / Base64 / status-aware HTTP natives (always available) ---- */
 CmmValue cmm_crypto_sha256hex(CmmValue data){
     CmmString *s=cmm_to_string(data); unsigned char h[32]; char out[65];
     cx_sha256((const unsigned char*)s->data,s->len,h); cx_hex(h,32,out);
     return cmm_str(out);
+}
+/* Raw 32-byte digest (not hex) -- e.g. for a JWK thumbprint, which needs the
+   digest bytes themselves, base64url-encoded, not their hex text. */
+CmmValue cmm_crypto_sha256_raw(CmmValue data){
+    CmmString *s=cmm_to_string(data); unsigned char h[32];
+    cx_sha256((const unsigned char*)s->data,s->len,h);
+    return cmm_str_n((const char*)h,32);
 }
 CmmValue cmm_crypto_sha1hex(CmmValue data){
     CmmString *s=cmm_to_string(data); unsigned char h[20]; char out[41];
@@ -2927,11 +3096,165 @@ CmmValue cmm_base64_decode(CmmValue data){
     cx_b64_decode(&b,s->data,s->len);
     return sb_to_str(&b);
 }
+CmmValue cmm_base64_encode_url(CmmValue data){
+    CmmString *s=cmm_to_string(data); SB b; sb_init(&b);
+    cx_b64url_encode(&b,(const unsigned char*)s->data,s->len);
+    return sb_to_str(&b);
+}
+
+/* ======================================================================== */
+/* Cert: EC key/CSR/JWS primitives for TLS-server certs and the ACME client. */
+/* Kept minimal and EC-only (P-256): mbedTLS is compiled with RSA key        */
+/* generation/writing disabled, only enabled for verifying legacy server    */
+/* certs as an outbound client. Keys are handled as raw DER, never PEM --    */
+/* PEM writing isn't compiled in (see cmm_mbedtls_config.h); DER round-trips */
+/* through mbedtls_pk_parse_key/mbedtls_pk_write_key_der just fine and is    */
+/* what gets written to/read from disk for persistence across restarts.     */
+/* ======================================================================== */
+#ifdef CMM_HAVE_TLS
+CmmValue cmm_cert_gen_key_ec(void){
+    cmm_tls_init();
+    mbedtls_pk_context pk; mbedtls_pk_init(&pk);
+    if (mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY))!=0){
+        mbedtls_pk_free(&pk); return cmm_str(""); }
+    if (mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk),
+                            mbedtls_ctr_drbg_random, &g_tls_drbg)!=0){
+        mbedtls_pk_free(&pk); return cmm_str(""); }
+    unsigned char buf[512];
+    int n = mbedtls_pk_write_key_der(&pk, buf, sizeof buf);
+    mbedtls_pk_free(&pk);
+    if (n<=0) return cmm_str("");
+    return cmm_str_n((const char*)(buf+sizeof(buf)-n), (size_t)n);   /* written at buffer's end */
+}
+CmmValue cmm_cert_pub_jwk(CmmValue keyDer){
+    CmmString *kd=cmm_to_string(keyDer);
+    mbedtls_pk_context pk; mbedtls_pk_init(&pk);
+    if (mbedtls_pk_parse_key(&pk,(const unsigned char*)kd->data,kd->len,NULL,0,
+                              mbedtls_ctr_drbg_random,&g_tls_drbg)!=0){
+        mbedtls_pk_free(&pk); return cmm_empty(); }
+    mbedtls_ecp_group grp; mbedtls_ecp_point Q;
+    mbedtls_ecp_group_init(&grp); mbedtls_ecp_point_init(&Q);
+    if (mbedtls_ecp_export(mbedtls_pk_ec(pk),&grp,NULL,&Q)!=0){
+        mbedtls_ecp_group_free(&grp); mbedtls_ecp_point_free(&Q); mbedtls_pk_free(&pk); return cmm_empty(); }
+    unsigned char pt[65]; size_t olen=0;
+    int rc=mbedtls_ecp_point_write_binary(&grp,&Q,MBEDTLS_ECP_PF_UNCOMPRESSED,&olen,pt,sizeof pt);
+    mbedtls_ecp_group_free(&grp); mbedtls_ecp_point_free(&Q); mbedtls_pk_free(&pk);
+    if (rc!=0 || olen!=65) return cmm_empty();   /* pt[0]=0x04, then 32B X, 32B Y */
+    SB xb; sb_init(&xb); cx_b64url_encode(&xb,pt+1,32);
+    SB yb; sb_init(&yb); cx_b64url_encode(&yb,pt+33,32);
+    CmmValue d=cmm_new_dict();
+    cmm_data_set(d,cmm_str("kty"),cmm_str("EC"));
+    cmm_data_set(d,cmm_str("crv"),cmm_str("P-256"));
+    cmm_data_set(d,cmm_str("x"),sb_to_str(&xb));
+    cmm_data_set(d,cmm_str("y"),sb_to_str(&yb));
+    return d;
+}
+/* ES256 over SHA-256(signingInput), raw fixed 32+32-byte r||s (not ASN.1 DER
+   -- that's what JWS ES256 requires), already base64url-encoded. */
+CmmValue cmm_cert_jws_sign_es256(CmmValue keyDer, CmmValue signingInput){
+    CmmString *kd=cmm_to_string(keyDer);
+    CmmString *in=cmm_to_string(signingInput);
+    mbedtls_pk_context pk; mbedtls_pk_init(&pk);
+    if (mbedtls_pk_parse_key(&pk,(const unsigned char*)kd->data,kd->len,NULL,0,
+                              mbedtls_ctr_drbg_random,&g_tls_drbg)!=0){
+        mbedtls_pk_free(&pk); return cmm_str(""); }
+    unsigned char digest[32];
+    cx_sha256((const unsigned char*)in->data,in->len,digest);
+    mbedtls_ecp_group grp; mbedtls_mpi d;
+    mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&d);
+    if (mbedtls_ecp_export(mbedtls_pk_ec(pk),&grp,&d,NULL)!=0){
+        mbedtls_ecp_group_free(&grp); mbedtls_mpi_free(&d); mbedtls_pk_free(&pk); return cmm_str(""); }
+    mbedtls_mpi r,s; mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+    int rc=mbedtls_ecdsa_sign(&grp,&r,&s,&d,digest,sizeof digest,
+                              mbedtls_ctr_drbg_random,&g_tls_drbg);
+    unsigned char sig[64];
+    if (rc==0){
+        if (mbedtls_mpi_write_binary(&r,sig,32)!=0) rc=-1;
+        else if (mbedtls_mpi_write_binary(&s,sig+32,32)!=0) rc=-1;
+    }
+    mbedtls_mpi_free(&r); mbedtls_mpi_free(&s); mbedtls_mpi_free(&d);
+    mbedtls_ecp_group_free(&grp); mbedtls_pk_free(&pk);
+    if (rc!=0) return cmm_str("");
+    SB b; sb_init(&b); cx_b64url_encode(&b,sig,64);
+    return sb_to_str(&b);
+}
+/* DER-encoded PKCS#10 CSR for an EC key, CN = first of a comma-separated
+   domain list, SAN dNSName = every domain in that list. Feeds ACME's
+   newOrder/finalize (which wants base64url(DER), applied cmm-side). */
+CmmValue cmm_cert_csr_der(CmmValue keyDer, CmmValue domainsCsv){
+    CmmString *kd=cmm_to_string(keyDer);
+    CmmString *dc=cmm_to_string(domainsCsv);
+    mbedtls_pk_context pk; mbedtls_pk_init(&pk);
+    if (mbedtls_pk_parse_key(&pk,(const unsigned char*)kd->data,kd->len,NULL,0,
+                              mbedtls_ctr_drbg_random,&g_tls_drbg)!=0){
+        mbedtls_pk_free(&pk); return cmm_str(""); }
+    char *buf=(char*)malloc(dc->len+1); memcpy(buf,dc->data,dc->len); buf[dc->len]=0;
+    char *doms[64]; int ndom=0;
+    for(char *tok=strtok(buf,","); tok && ndom<64; tok=strtok(NULL,",")){
+        while(*tok==' ') tok++;
+        if(*tok) doms[ndom++]=tok;
+    }
+    if (ndom==0){ mbedtls_pk_free(&pk); free(buf); return cmm_str(""); }
+
+    mbedtls_x509write_csr req; mbedtls_x509write_csr_init(&req);
+    mbedtls_x509write_csr_set_md_alg(&req, MBEDTLS_MD_SHA256);
+    mbedtls_x509write_csr_set_key(&req,&pk);
+    char subj[300]; snprintf(subj,sizeof subj,"CN=%s",doms[0]);
+    int ok = (mbedtls_x509write_csr_set_subject_name(&req,subj)==0);
+    mbedtls_x509_san_list *sans=(mbedtls_x509_san_list*)malloc(sizeof(mbedtls_x509_san_list)*(size_t)ndom);
+    if (ok){
+        for(int i=0;i<ndom;i++){
+            sans[i].node.type = MBEDTLS_X509_SAN_DNS_NAME;
+            sans[i].node.san.unstructured_name.p = (unsigned char*)doms[i];
+            sans[i].node.san.unstructured_name.len = strlen(doms[i]);
+            sans[i].node.san.unstructured_name.tag = 0;
+            sans[i].next = (i+1<ndom) ? &sans[i+1] : NULL;
+        }
+        ok = (mbedtls_x509write_csr_set_subject_alternative_name(&req,&sans[0])==0);
+    }
+    unsigned char out[2048]; int n=-1;
+    if (ok) n = mbedtls_x509write_csr_der(&req,out,sizeof out,mbedtls_ctr_drbg_random,&g_tls_drbg);
+    mbedtls_x509write_csr_free(&req);
+    mbedtls_pk_free(&pk);
+    free(sans); free(buf);
+    if (n<=0) return cmm_str("");
+    return cmm_str_n((const char*)(out+sizeof(out)-n), (size_t)n);
+}
+#else
+CmmValue cmm_cert_gen_key_ec(void){ return cmm_str(""); }
+CmmValue cmm_cert_pub_jwk(CmmValue keyDer){ (void)keyDer; return cmm_empty(); }
+CmmValue cmm_cert_jws_sign_es256(CmmValue keyDer, CmmValue signingInput){ (void)keyDer; (void)signingInput; return cmm_str(""); }
+CmmValue cmm_cert_csr_der(CmmValue keyDer, CmmValue domainsCsv){ (void)keyDer; (void)domainsCsv; return cmm_str(""); }
+#endif
+
+/* Parse a raw "STATUS\r\nHdr: v\r\n...\r\n\r\nbody" response's headers into a
+   dict (case as sent; last value wins on duplicates -- fine for the single-
+   valued headers cmm_http_send's callers need: Location, Replay-Nonce). */
+static CmmValue http_parse_headers(CmmValue resp){
+    CmmValue d=cmm_new_dict();
+    CmmString *r=cmm_to_string(resp);
+    const char *p=r->data, *n=r->data+r->len;
+    const char *sep=mem_find(p,r->len,"\r\n\r\n",4);
+    const char *hend = sep ? sep : n;
+    const char *lend=mem_find(p,(size_t)(hend-p),"\r\n",2);
+    const char *hp = lend ? lend+2 : hend;
+    while(hp<hend){
+        const char *he=mem_find(hp,(size_t)(hend-hp),"\r\n",2); if(!he) he=hend;
+        const char *colon=hp; while(colon<he && *colon!=':') colon++;
+        if(colon<he){
+            const char *v=colon+1; while(v<he && *v==' ') v++;
+            cmm_dict_set(d,cmm_str_n(hp,(size_t)(colon-hp)),cmm_str_n(v,(size_t)(he-v)));
+        }
+        hp=he+2;
+    }
+    return d;
+}
 CmmValue cmm_http_send(CmmValue method, CmmValue url, CmmValue headers, CmmValue body){
     char host[256]; int port; int https; const char *path;
     if(!url_split(cmm_to_string(url)->data,&https,host,sizeof host,&port,&path)){
         CmmValue d=cmm_new_dict();
         cmm_dict_set(d,cmm_str("status"),cmm_int(0));
+        cmm_dict_set(d,cmm_str("headers"),cmm_new_dict());
         cmm_dict_set(d,cmm_str("body"),cmm_str(""));
         return d;
     }
@@ -2962,8 +3285,10 @@ CmmValue cmm_http_send(CmmValue method, CmmValue url, CmmValue headers, CmmValue
         if(sp) status=atoi(sp+1);
     }
     CmmValue bodyv=http_body(resp);
+    CmmValue hdrs=http_parse_headers(resp);
     CmmValue d=cmm_new_dict();
     cmm_dict_set(d,cmm_str("status"),cmm_int(status));
+    cmm_dict_set(d,cmm_str("headers"),hdrs);
     cmm_dict_set(d,cmm_str("body"),bodyv);
     return d;
 }
@@ -3139,20 +3464,78 @@ CmmValue cmm_req_parse(CmmValue evstr){
     return r;
 }
 
-/* ---- local dev server: same event shape as Lambda, over real HTTP -------- */
+/* ---- local dev / production server: same event shape as Lambda, over
+   real HTTP or HTTPS -------------------------------------------------- */
 static sockfd_t g_serve_fd=SOCK_BAD;
 static CMM_TLS sockfd_t g_serve_client=SOCK_BAD;   /* per-worker-thread current connection */
+static int g_serve_tls=0;                          /* is the active listener TLS? */
+#ifdef CMM_HAVE_TLS
+static CMM_TLS CmmSrvTls *g_serve_tls_ctx=NULL;     /* per-worker-thread TLS state */
+#endif
+
+/* Blocking read/write over the current connection, transparently going
+   through the TLS session when the listener is Serve.listenTls. Blocking
+   sockets rarely actually hit WANT_READ/WANT_WRITE (mbedtls_net_recv/send
+   only return it if the underlying recv/send would; the retry loop is
+   there to be correct on the rare occasions the OS reports a spurious
+   would-block, not because this is a nonblocking event loop). */
+static int serve_read_raw(sockfd_t c, char *buf, size_t n){
+#ifdef CMM_HAVE_TLS
+    if (g_serve_tls && g_serve_tls_ctx){
+        for(;;){
+            int r=mbedtls_ssl_read(&g_serve_tls_ctx->ssl,(unsigned char*)buf,n);
+            if (r==MBEDTLS_ERR_SSL_WANT_READ || r==MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            return r;
+        }
+    }
+#endif
+    return recv(c,buf,(int)n,0);
+}
+static int serve_write_raw(sockfd_t c, const char *buf, size_t n){
+#ifdef CMM_HAVE_TLS
+    if (g_serve_tls && g_serve_tls_ctx){
+        size_t sent=0;
+        while (sent<n){
+            int w=mbedtls_ssl_write(&g_serve_tls_ctx->ssl,(const unsigned char*)buf+sent,n-sent);
+            if (w==MBEDTLS_ERR_SSL_WANT_READ || w==MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (w<=0) return -1;
+            sent+=(size_t)w;
+        }
+        return (int)sent;
+    }
+#endif
+    return (int)send(c,buf,(int)n,0);
+}
 
 CmmValue cmm_serve_listen(CmmValue port){
     int p=(int)as_int(port);
-    sockfd_t fd=socket(AF_INET,SOCK_STREAM,0);
+    sockfd_t fd=bind_listen(p,0);
     if(fd==SOCK_BAD) return cmm_bool(0);
-    int yes=1; setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,(const char*)&yes,sizeof yes);
-    struct sockaddr_in a; memset(&a,0,sizeof a);
-    a.sin_family=AF_INET; a.sin_addr.s_addr=htonl(INADDR_LOOPBACK); a.sin_port=htons((unsigned short)p);
-    if(bind(fd,(struct sockaddr*)&a,sizeof a)!=0){ CLOSESOCK(fd); return cmm_bool(0); }
-    if(listen(fd,16)!=0){ CLOSESOCK(fd); return cmm_bool(0); }
-    g_serve_fd=fd; return cmm_bool(1);
+    g_serve_fd=fd; g_serve_tls=0; return cmm_bool(1);
+}
+/* Same, but binds 0.0.0.0 (real network-facing) with no TLS -- a plain-HTTP
+   production server, or the redirect target isn't needed. */
+CmmValue cmm_serve_listen_any(CmmValue port){
+    int p=(int)as_int(port);
+    sockfd_t fd=bind_listen(p,1);
+    if(fd==SOCK_BAD) return cmm_bool(0);
+    g_serve_fd=fd; g_serve_tls=0; return cmm_bool(1);
+}
+/* Same, but binds 0.0.0.0 and terminates TLS on every accepted connection
+   using the given cert chain (PEM, leaf first) + private key (DER, as
+   produced by Cert.genKeyEc) -- the production-server HTTPS listener. */
+CmmValue cmm_serve_listen_tls(CmmValue port, CmmValue certPem, CmmValue keyDer){
+#ifdef CMM_HAVE_TLS
+    CmmString *cp=cmm_to_string(certPem), *kd=cmm_to_string(keyDer);
+    if (!cmm_tls_srv_configure(cp->data,cp->len,kd->data,kd->len)) return cmm_bool(0);
+    int p=(int)as_int(port);
+    sockfd_t fd=bind_listen(p,1);
+    if(fd==SOCK_BAD) return cmm_bool(0);
+    g_serve_fd=fd; g_serve_tls=1; return cmm_bool(1);
+#else
+    (void)port; (void)certPem; (void)keyDer;
+    return cmm_bool(0);
+#endif
 }
 
 CmmValue cmm_serve_next(void){
@@ -3160,6 +3543,13 @@ CmmValue cmm_serve_next(void){
     sockfd_t c=accept(g_serve_fd,NULL,NULL);
     if(c==SOCK_BAD) return cmm_str("");
     g_serve_client=c;
+#ifdef CMM_HAVE_TLS
+    if (g_serve_tls){
+        CmmSrvTls *tc=cmm_tls_srv_accept(c);
+        if (!tc){ CLOSESOCK(c); g_serve_client=SOCK_BAD; return cmm_str(""); }
+        g_serve_tls_ctx=tc;
+    }
+#endif
     SB in; sb_init(&in); char buf[4096]; size_t hend=0; long clen=-1;
     for(;;){
         if(!hend && in.len>=4){
@@ -3168,7 +3558,7 @@ CmmValue cmm_serve_next(void){
                 if(cl){ cl+=14; while(*cl==' ')cl++; clen=strtol(cl,NULL,10); } else clen=0; }
         }
         if(hend){ size_t need=hend+(clen>0?(size_t)clen:0); if(in.len>=need) break; }
-        int r=recv(c,buf,sizeof buf,0); if(r<=0) break; sb_putn(&in,buf,r);
+        int r=serve_read_raw(c,buf,sizeof buf); if(r<=0) break; sb_putn(&in,buf,r);
     }
     /* request line: METHOD SP target SP HTTP/1.1 */
     const char *s=in.p, *lend=rq_memfind(in.p,in.len,"\r\n",2); if(!lend) lend=in.p+in.len;
@@ -3232,8 +3622,11 @@ CmmValue cmm_serve_respond(CmmValue resp){
     if(!hasCT) sb_put(&o,"Content-Type: application/json\r\n");
     snprintf(line,sizeof line,"Content-Length: %zu\r\nConnection: close\r\n\r\n",blen); sb_put(&o,line);
     sb_putn(&o,body,blen);
-    size_t sent=0; while(sent<o.len){ int w=send(g_serve_client,o.p+sent,(int)(o.len-sent),0); if(w<=0)break; sent+=(size_t)w; }
+    size_t sent=0; while(sent<o.len){ int w=serve_write_raw(g_serve_client,o.p+sent,o.len-sent); if(w<=0)break; sent+=(size_t)w; }
     free(o.p);
+#ifdef CMM_HAVE_TLS
+    if (g_serve_tls && g_serve_tls_ctx){ cmm_tls_srv_close(g_serve_tls_ctx); g_serve_tls_ctx=NULL; }
+#endif
     CLOSESOCK(g_serve_client); g_serve_client=SOCK_BAD;
     return cmm_bool(1);
 }
@@ -3373,10 +3766,10 @@ static CmmValue mysql_connect_impl(CmmValue host, CmmValue port, CmmValue user,
     const char *pw=cmm_to_string(pass)->data;
     const char *dbn=cmm_to_string(db)->data;
     sockfd_t fd=tcp_connect(h,p);
-    if(fd==SOCK_BAD) return cmm_int(-1);
+    if(fd==SOCK_BAD) return cmm_empty();
     my_tab_lock();
     int idx=-1; for(int i=0;i<CMM_MYSQL_MAX;i++){ if(!g_mysql[i].used){ idx=i; break; } }
-    if(idx<0){ my_tab_unlock(); CLOSESOCK(fd); return cmm_int(-1); }
+    if(idx<0){ my_tab_unlock(); CLOSESOCK(fd); return cmm_empty(); }
     MysqlConn *c=&g_mysql[idx];
     memset(c,0,sizeof *c); c->used=1; c->fd=fd; cmm_mutex_init(&c->lock);
     my_tab_unlock();
@@ -3461,7 +3854,7 @@ fail:
         CLOSESOCK(g_mysql[idx].fd); g_mysql[idx].used=0;
     }
     my_tab_unlock();
-    return cmm_int(-1);
+    return cmm_empty();
 }
 
 CmmValue cmm_mysql_connect(CmmValue host, CmmValue port, CmmValue user, CmmValue pass, CmmValue db){
