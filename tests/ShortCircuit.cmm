@@ -1,0 +1,16 @@
+// Regression: `and` / `or` must not evaluate the right operand when the left decides.
+class ShortCircuit;
+
+fn boom() -> Bool { Console.println("FAIL evaluated right operand"); return true; }
+
+fn main() {
+    ok = true;
+    if (false and boom()) { ok = false; }
+    if (true or boom()) { } else { ok = false; }
+    xs = [];
+    if ((xs.length() > 0) and (xs.get(0) == 1)) { ok = false; }
+    i = 0;
+    while ((i < xs.length()) and (xs.get(i) < 5)) { i++; }
+    if ((not (xs.length() == 0)) or (xs.length() == 0)) { } else { ok = false; }
+    if (ok) { Console.println("PASS ShortCircuit"); } else { Console.println("FAIL ShortCircuit"); }
+}

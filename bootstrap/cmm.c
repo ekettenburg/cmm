@@ -1626,7 +1626,14 @@ static char *gen_expr(Node *e, Vec *setup){
             vec_push(setup,sfmt("cmm_dict_set(%s, %s, %s);",tmp,k,v)); }
         return tmp;
     }
-    case N_BINARY: { char *l=gen_expr(e->a,setup); char *r=gen_expr(e->b,setup); return sfmt("%s(%s, %s)",op_cfn(e->op),l,r); }
+    case N_BINARY: {
+        char *l=gen_expr(e->a,setup); char *r=gen_expr(e->b,setup);
+        /* and/or short-circuit: the right operand is only evaluated when needed
+           (so `i < xs.length() and xs.get(i) == 1` is a safe guard). */
+        if(strcmp(e->op,"and")==0) return sfmt("cmm_bool(cmm_truthy(%s) && cmm_truthy(%s))",l,r);
+        if(strcmp(e->op,"or")==0)  return sfmt("cmm_bool(cmm_truthy(%s) || cmm_truthy(%s))",l,r);
+        return sfmt("%s(%s, %s)",op_cfn(e->op),l,r);
+    }
     case N_UNARY: { char *v=gen_expr(e->a,setup); return strcmp(e->op,"not")==0?sfmt("cmm_not(%s)",v):sfmt("cmm_neg(%s)",v); }
     case N_EMPTYCHECK: { char *v=gen_expr(e->a,setup); return sfmt("cmm_bool(cmm_is_empty(%s))",v); }
     case N_INDEX: {

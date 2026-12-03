@@ -201,6 +201,9 @@ Arithmetic `+ - * / %`, comparison `== != < <= > >=`, logical `and or not`.
 String concatenation uses `+`; if either side is non-string it is stringified.
 `==` works on any two values.
 
+`and` / `or` short-circuit: the right operand is not evaluated when the left already
+decides, so `(i < xs.length()) and (xs.get(i) == 1)` is a safe bounds guard.
+
 **One operator per expression.** Compound expressions must be parenthesised so
 precedence is always explicit:
 
