@@ -31,3 +31,9 @@ data = Net.getWith("https://api.example.com/x", hdrs);
 
 > `put`/`delete` against URLs return best-effort `true` and do not parse HTTP
 > status codes. TLS is certificate-verified against a bundled CA store.
+
+`Http.*` returns `String?` (absent on a failed request — see
+[networking](builtin-networking.md)); `Net.*` unwraps that internally and
+keeps returning plain `String`, `""` on failure, exactly as before. If you
+need to tell "failed" apart from "fetched an empty body", call `Http.*`
+directly instead of going through `Net`.

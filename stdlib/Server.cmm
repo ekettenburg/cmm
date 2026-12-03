@@ -1,0 +1,75 @@
+class Server;
+
+// The one thing that makes a handler portable across all four ways to run
+// it -- real Lambda, Lambda behind `cmm reload`'s local dev bridge, a
+// standalone production server, and that same production server under
+// `cmm reload` -- with the exact same handle(req)/main() code in every case:
+//
+//   fn handle(req: Data) -> Data { ... use Request.*, return Response.* ... }
+//   fn worker() { while (true) { req = Server.next(); Server.respond(handle(req)); } }
+//   fn main() { <one-time listen setup, see below>; run worker() x N; wait each }
+//
+// Server.next()/respond() pick Lambda.next()/success() vs Serve.next()/respond()
+// at runtime by checking whether AWS_LAMBDA_RUNTIME_API is set -- exactly the
+// signal a real Lambda execution environment sets, and the same one `cmm
+// reload`'s Lambda-bridge sets for local dev, so worker() never needs to know
+// which mode it's in. The one-time listen setup in main() is the only part
+// that's necessarily deployment-specific (Lambda has no listen concept at
+// all): see Server.isLambda()/isReloadDev()/start() and the ProductionServer
+// example for the three-way branch that covers it in ~5 lines.
+
+fn isLambda() -> Bool {
+    v = Sys.env("AWS_LAMBDA_RUNTIME_API");
+    n = v.length();
+    r = (n > 0);
+    return r;
+}
+
+// True when `cmm reload` is running this file (it sets CMM_RELOAD=1 on the
+// process before spawning it). A production-server file should check this
+// and skip TLS/ACME entirely in favor of Server.start() -- a plain loopback
+// dev listener -- so editing/iterating never tries to bind privileged ports
+// or talk to a real ACME server.
+fn isReloadDev() -> Bool {
+    v = Sys.env("CMM_RELOAD");
+    n = v.length();
+    r = (n > 0);
+    return r;
+}
+
+// Plain loopback HTTP listener: the dev-server case, and the dev substitute
+// `cmm reload` wants for a production-server file (see isReloadDev()). A
+// real Lambda deployment has nothing to listen on, so this is a no-op there.
+fn start(devPort: Int) -> Bool {
+    lam = Server.isLambda();
+    if (lam) {
+        ok = true;
+        return ok;
+    }
+    ok = Serve.listen(devPort);
+    return ok;
+}
+
+fn next() -> Data {
+    lam = Server.isLambda();
+    ev = "";
+    if (lam) {
+        ev = Lambda.next();
+    } else {
+        ev = Serve.next();
+    }
+    req = Http.parseRequest(ev);
+    return req;
+}
+
+fn respond(resp: Data) -> Bool {
+    body = Json.encode(resp);
+    lam = Server.isLambda();
+    ok = false;
+    if (lam) {
+        ok = Lambda.success(body);
+    } else {
+        ok = Serve.respond(body);
+    }
+    return ok;
+}

@@ -15,12 +15,13 @@ rests on.
 > only when the transport is already trusted or verification is handled
 > elsewhere — every host, not just AWS, goes unverified.
 
-> Footprint: mbedTLS is built with a trimmed **client-only** profile
-> (`third_party/cmm_mbedtls_config.h`) — TLS 1.2, ECDHE + AES-GCM, full X.509
-> chain verification, and nothing else. Server TLS, TLS 1.3/PSA, DTLS, DHE, the
-> legacy cipher suites (DES/ARIA/Camellia/ChaCha/CBC), X.509 writing/CSR/CRL,
-> and PKCS#7/12 are all compiled out. A cert-verified HTTPS binary is ~410 KB
-> vs ~790 KB with the stock config.
+> Footprint: mbedTLS is built with a trimmed profile
+> (`third_party/cmm_mbedtls_config.h`) — TLS 1.2 client *and* server, ECDHE +
+> AES-GCM, full X.509 chain verification, EC keygen/CSR writing (for
+> `Serve.listenTls`/`Cert.*`/the built-in ACME client — see
+> [production servers](lib-server.md)), and nothing else. TLS 1.3/PSA, DTLS,
+> DHE, the legacy cipher suites (DES/ARIA/Camellia/ChaCha/CBC), X.509 CRL
+> parsing, PEM writing, and PKCS#7/12 are all compiled out.
 >
 > TLS is only linked when a program actually calls `Http.*` (the default
 > `--tls auto`); pass `--no-tls` to force it off, or `--tls` to force it on. A
@@ -34,14 +35,23 @@ rests on.
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `get` | `(url: String) -> String` | GET, return the body |
-| `post` | `(url: String, body: String) -> String` | POST, return the body |
-| `request` | `(method: String, url: String, headers: List[String], body: String) -> String` | full request; `headers` are `"Key: Value"` lines, `body` `""` for none |
+| `get` | `(url: String) -> String?` | GET, return the body, or absent if the request failed |
+| `post` | `(url: String, body: String) -> String?` | POST, return the body, or absent if the request failed |
+| `request` | `(method: String, url: String, headers: List[String], body: String) -> String?` | full request; `headers` are `"Key: Value"` lines, `body` `""` for none; absent if the request failed |
+
+A failed request (couldn't connect, TLS handshake failed, ...) is absent, not
+an empty string — a real empty body and "never got a response" are different
+things, so unwrap before using the result:
 
 ```
-body = Http.get("https://example.com/api");
+let body = Http.get("https://example.com/api") else {
+    Console.println("request failed");
+    return 1;
+}
 hdrs = ["Accept: application/json", "X-Token: abc"];
-resp = Http.request("POST", "https://example.com/api", hdrs, "{\"a\":1}");
+let resp = Http.request("POST", "https://example.com/api", hdrs, "{\"a\":1}") else {
+    return 1;
+}
 ```
 
 ## Socket

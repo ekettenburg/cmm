@@ -8,7 +8,7 @@ Verified end-to-end against MariaDB.
 
 | Call | Returns | Notes |
 |------|---------|-------|
-| `Mysql.connect(host, port, user, pass, db)` | `Int` | connection handle ≥ 0, or -1 on failure |
+| `Mysql.connect(host, port, user, pass, db)` | `Int?` | connection handle, or absent on failure |
 | `Mysql.query(conn, sql)` | `List[Data]` | one `Data` dict per row (column name → value string) |
 | `Mysql.exec(conn, sql)` | `Int` | affected rows for INSERT/UPDATE/DELETE (-1 on error) |
 | `Mysql.insertId(conn)` | `Int` | last `AUTO_INCREMENT` id |
@@ -20,7 +20,10 @@ Values arrive as strings (text protocol); convert with `.toInt()` / `.toFloat()`
 as needed. `NULL` becomes an empty value.
 
 ```cmm
-c = Mysql.connect("127.0.0.1", 3306, "user", "pass", "app");
+let c = Mysql.connect("127.0.0.1", 3306, "user", "pass", "app") else {
+    Console.println("could not connect");
+    return 1;
+}
 rows = Mysql.query(c, "SELECT id, name FROM users ORDER BY id");
 for row in rows {
     Console.println(row.getStr("name"));
@@ -29,6 +32,11 @@ n = Mysql.exec(c, "UPDATE users SET age = age + 1 WHERE id = 1");
 Console.println(Mysql.insertId(c));
 Mysql.close(c);
 ```
+
+`connect`/`connectTls` returning `Int?` means the failure case is a compile-
+time-enforced `let ... else` (or `if (let ...)`) — there's no way to
+accidentally use a `-1` handle as if it were real, the way the old sentinel
+allowed.
 
 ## Async queries
 
@@ -40,8 +48,8 @@ fn fetch(conn: Int, sql: String) -> List[Data] {
     r = Mysql.query(conn, sql);
     return r;
 }
-c1 = Mysql.connect("127.0.0.1", 3306, "u", "p", "app");
-c2 = Mysql.connect("127.0.0.1", 3306, "u", "p", "app");
+let c1 = Mysql.connect("127.0.0.1", 3306, "u", "p", "app") else { return; }
+let c2 = Mysql.connect("127.0.0.1", 3306, "u", "p", "app") else { return; }
 j1 = run fetch(c1, "SELECT ... ");
 j2 = run fetch(c2, "SELECT ... ");
 a = wait j1;
@@ -72,12 +80,14 @@ The `ca` argument selects the trust anchor:
 
 ```
 // TiDB Cloud, verifying against the built-in public roots:
-conn = Mysql.connectTls("gateway01.<region>.prod.aws.tidbcloud.com", 4000,
-                        "<prefix>.root", "<password>", "test", "");
+let conn = Mysql.connectTls("gateway01.<region>.prod.aws.tidbcloud.com", 4000,
+                            "<prefix>.root", "<password>", "test", "") else {
+    return 1;
+}
 
 // Or pin a specific CA you downloaded:
-ca   = File.read("ca.pem");
-conn = Mysql.connectTls(host, 4000, user, pass, db, ca);
+ca = File.read("ca.pem");
+let conn2 = Mysql.connectTls(host, 4000, user, pass, db, ca) else { return 1; }
 ```
 
 Hostname is checked against the certificate's SAN, so `host` must match the

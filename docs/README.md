@@ -35,11 +35,15 @@ not reclaimed until that frame returns.)
 - **VS Code extension** — [`editor/vscode/`](../editor/vscode/): highlighting +
   live diagnostics via `cmm check`.
 - **`cmm check <file>`** — parse + type-check only; reports **all** errors in one pass.
+- **`cmm reload <file>`** — like `run`, but watches every file `<file>` resolves
+  via `use` (transitively) and kills + rebuilds + restarts on any change.
+- **`cmm deps <file>`** — lists every file `<file>` resolves via `use`, one
+  path per line; what `reload` watches under the hood.
 - **`--debug` / `-g`** — `-O0 -g`, `#line` source maps, `CMM_DEBUG` runtime.
 
 ## Built-in libraries
 
-Always available, no import required.
+Always available, no import required — compiled into every `cmm` binary.
 
 | Library | Doc | Covers |
 |---------|-----|--------|
@@ -49,8 +53,6 @@ Always available, no import required.
 | I/O | [builtin-io.md](builtin-io.md) | `Console`, `File` |
 | Networking | [builtin-networking.md](builtin-networking.md) | `Http`, `Socket` |
 | System | [builtin-system.md](builtin-system.md) | `Sys` (args/cwd/chdir/env/exec/…), `__FILE__`/`__DIR__` |
-| AWS SigV4 | [lib-aws.md](lib-aws.md) | `use Aws;` — Signature Version 4 request signing |
-| Amazon S3 | [lib-s3.md](lib-s3.md) | `use S3;` — get/put/delete/list + presigned URLs |
 | AWS Lambda | [lib-lambda.md](lib-lambda.md) | run a compiled program as a Lambda `bootstrap` (Runtime API, CloudWatch, peak memory, deploy via SigV4) |
 | Zip | [lib-zip.md](lib-zip.md) | build ZIP archives (preserves exec mode; used for Lambda packages) |
 | Math / Date | [builtin-math-date.md](builtin-math-date.md) | `Math`, `Date` |
@@ -58,6 +60,18 @@ Always available, no import required.
 | MySQL | [lib-mysql.md](lib-mysql.md) | native `Mysql` client (native_password, async via run/wait) |
 | Regex (preg) | [lib-preg.md](lib-preg.md) | `Preg` — PHP-style `preg_match`/`replace`/`split`/… |
 | Concurrency | [builtin-concurrency.md](builtin-concurrency.md) | `run`, `wait`, `use`-locks |
+
+## `use`-able library repos (separate from this one)
+
+Not bundled with the compiler. Reached with a plain `use Aws;` if the repo is
+checked out next to your file (or in its `libs/`), or `use "../cmm-aws/Aws";`
+by explicit path otherwise — see [language.md](language.md#imports) for the
+full resolution order.
+
+| Library | Doc | Repo | Covers |
+|---------|-----|------|--------|
+| AWS (SigV4 + S3) | [lib-aws.md](lib-aws.md) | `cmm-aws` | `use Aws;` — Signature Version 4 request signing, plus an S3 client (`Aws.s3Get`/`s3Put`/`s3Delete`/`s3List`/`s3PresignGet`) |
+| TOTP | [lib-totp.md](lib-totp.md) | `cmm-totp` | `use Totp;` — zero-storage, server-generated one-time codes |
 
 ## Standard library
 
@@ -78,6 +92,7 @@ Written in cmm, bundled with the compiler, imported with `use <Name>;`.
 
 ## Examples
 
-Runnable programs live in [`../examples`](../examples). Highlights: `Hello`,
-`Bank` (locks), `Worker` (run/wait), `JsonDemo` (JSON round-trip), `Args`
-(command-line arguments), `PathDemo` (`__FILE__`/`__DIR__`, cwd/chdir).
+Runnable programs live in the separate `cmm-examples` repo (checked out as a
+sibling of this one: `../cmm-examples`). Highlights: `Hello`, `Bank` (locks),
+`Worker` (run/wait), `JsonDemo` (JSON round-trip), `Args` (command-line
+arguments), `PathDemo` (`__FILE__`/`__DIR__`, cwd/chdir).

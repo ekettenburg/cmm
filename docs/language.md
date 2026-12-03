@@ -29,9 +29,8 @@ the entry class and calls its `main`.
 
 - **One class per file.** A source file begins with `class Name;` and the file
   name must match the class (`Bank` lives in `Bank.cmm`).
-- Other classes are pulled in with `use OtherClass;`, which resolves a sibling
-  `.cmm` file, then the bundled standard library, then any directory on
-  `$CMMC_PATH`.
+- Other classes are pulled in with `use OtherClass;` or `use "<path>";`. See
+  [Imports](#imports) below for exactly where each form looks.
 - A class is a namespace of fields and functions. There is no inheritance.
 
 ```
@@ -43,6 +42,35 @@ fn deposit(amount: Int) {
     @balance = (@balance + amount);
 }
 ```
+
+## Imports
+
+Two forms of `use`, resolved relative to the file the `use` statement is in
+(not the entry file — a library's own imports resolve relative to the
+library, however the program that pulled it in reached it):
+
+- **`use Name;`** — bare class name. Checked, in order:
+  1. `Name.cmm` next to this file
+  2. `Name/Name.cmm` next to this file (a folder named after the class,
+     containing its file)
+  3. `libs/Name/Name.cmm` next to this file (a project-local vendored-libs
+     convention)
+  4. each directory on `$CMMC_PATH` (an escape hatch for unusual layouts —
+     not needed for the common cases above)
+  5. the compiler's bundled `stdlib/`
+- **`use "<path>";`** — an explicit relative path, when the class isn't next
+  to this file (or in its `libs/`) and you don't want to reach for
+  `CMMC_PATH`. The path's own last segment is the class name. Checked:
+  1. `<path>.cmm` (the path points at the class file directly, e.g.
+     `use "../cmm-totp/Totp";` → `../cmm-totp/Totp.cmm`)
+  2. `<path>/<lastSegment>.cmm` (the path points at a folder named after the
+     class, e.g. `use "../Totp";` → `../Totp/Totp.cmm`)
+- **`use "https://...";`** — a remote import. Currently parsed and reported
+  (`cmmc build -v` prints every one it finds) but not fetched; the referenced
+  class must also be reachable through one of the forms above.
+
+There is no relative-path syntax without quotes — `use ../Totp;` is a parse
+error, since `.`/`..`/`/` are otherwise operators. Quote it: `use "../Totp";`.
 
 ## Comments
 
@@ -65,10 +93,75 @@ fn deposit(amount: Int) {
 | `Data` | dynamic value — any of the above; what JSON decodes into |
 | `Void` | no value (procedures) |
 | `Socket` | a TCP socket handle |
+| `T?` | `T`, or absent — see [Optional types](#optional-types-t) below |
 
 The type system is **lenient**: a `List[Int]` is accepted where a `List[Data]`
 is expected, and values carry a runtime tag, so `Data` flows freely. Function
 signatures are checked for arity and broad compatibility, not strict generics.
+
+## Optional types (`T?`)
+
+`T?` means "may be absent" — allowed anywhere a type is allowed: params,
+returns, fields, locals. There are exactly two ways to unwrap one, and no way
+to read a `T?` without going through one of them.
+
+**Bail** — the common case, stays flat:
+
+```
+let conn = Mysql.connect(host, port, user, pass, db) else {
+    Console.println("could not connect");
+    return 1;
+}
+// conn is Int (not Int?) from here down
+```
+
+The `else` block runs exactly when the value is absent, and it must not fall
+through — it has to `return` (directly, or via an `if`/`else` where both
+branches return), since there's no value to bind if it reaches the end.
+
+**Continue either way** — test presence, keep going in both branches:
+
+```
+if (let row = Arr.first(rows)) {
+    Console.println(row.getStr("name"));
+} else {
+    Console.println("no rows");
+}
+```
+
+The unwrapped name (`row` above) is only in scope inside the `then` block —
+the `else` branch never sees it. The same form works on a `while` condition
+(`while (let line = ...) { ... }`) for the traversal case; there's no
+separate loop construct.
+
+Once unwrapped, the name has the bare type (`T`) for the rest of its scope —
+every read of a value that's still `T?` (a binary operand, a method call
+receiver, an index, a function argument for a non-optional parameter, a
+`return` where the function's declared type is non-optional, ...) is a
+compile error telling you to unwrap it first.
+
+**`empty(x)` is unrelated.** `empty(x)` asks "is this container/value falsy —
+zero, `""`, an empty list — right now?"; it has nothing to do with `T?` and
+in fact rejects a `T?` argument, specifically so the two ideas can't blur back
+into the sentinel style this feature replaces. Test presence with `let` or
+`if (let ...)`, not `empty()`.
+
+### Definite assignment for bare locals
+
+A **bare** (non-optional) local declared without a value —
+
+```
+n: Int;
+```
+
+— must be assigned on every path before it's read; reading it first is a
+compile error. This only applies to locals (not `@class` fields, which have
+no constructor to check it against and keep today's auto-initialized
+behavior). It also doesn't apply to `List[T]`/`Dict[V]` declared this way —
+an empty container is a real, unambiguous value, not a stand-in for "unset",
+so `xs: List[Int];` followed immediately by `xs.add(...)` in a loop works
+exactly as before. A nullable declaration (`n: Int?;`) needs no such tracking
+either — "not yet set" and "not there" are the same value for a `T?`.
 
 ## Values and variables
 
@@ -210,3 +303,11 @@ the shell escape is `Sys.exec`, not `Sys.run`).
 - No inheritance or interfaces.
 - One operator per expression (parenthesise compound math).
 - TLS is certificate-verified against a bundled CA store (vendored mbedTLS).
+- Call your own class's functions unqualified (`foo()`), not qualified
+  (`ClassName.foo()`). `ClassName.method()` always constructs a fresh instance
+  of `ClassName` — correct for calling a *different* file's class statically,
+  but if `ClassName` is your own class, that fresh instance's class variables
+  are independent of the caller's, so a `use @var { @var = ...; }` write
+  inside the callee won't be visible to the caller afterward. Every shipped
+  example (`Bank.cmm`, `DevServer.cmm`, `Acme.cmm`) calls its own functions
+  unqualified for exactly this reason.

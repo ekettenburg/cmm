@@ -7,8 +7,8 @@ are not provided yet — cmm has no first-class functions.)
 | Method | Signature | Description |
 |--------|-----------|-------------|
 | `range` | `(start: Int, end: Int) -> List[Int]` | integers `[start, end)` |
-| `first` | `(items: List[Data]) -> Data` | first element (`empty` if none) |
-| `last` | `(items: List[Data]) -> Data` | last element (`empty` if none) |
+| `first` | `(items: List[Data]) -> Data?` | first element, or absent if `items` is empty |
+| `last` | `(items: List[Data]) -> Data?` | last element, or absent if `items` is empty |
 | `isEmpty` | `(items: List[Data]) -> Bool` | length == 0 |
 | `reverse` | `(items: List[Data]) -> List[Data]` | reversed copy |
 | `concat` | `(a: List[Data], b: List[Data]) -> List[Data]` | a followed by b |

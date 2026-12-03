@@ -11,16 +11,16 @@ Main.cmm  ──►  cmm (lex ► parse ► analyze ► codegen)  ──►  Mai
 Main.c + cmm_runtime.c  ──►  zig cc  ──►  native executable
 ```
 
-There are **two interchangeable implementations of the same compiler**:
+This repo holds the **native compiler**: `bootstrap/cmm`, a single binary
+written in C. It has **no Python dependency** — the only thing it needs is the
+C compiler the toolchain already uses to link programs. The C-- runtime is
+embedded inside it, so the binary is fully self-contained (≈150 KB, libc-only).
 
-* **`bootstrap/cmm`** — a single native binary written in C. It has **no
-  Python dependency**: the only thing it needs is the C compiler the toolchain
-  already uses to link programs. The C-- runtime is embedded inside it, so the
-  binary is fully self-contained (≈150 KB, libc-only). This is the recommended
-  way to distribute the toolchain.
-* **`cmmc/` (Python)** — the original reference implementation. It is kept as
-  an oracle; for every example it emits **byte-for-byte identical** C to the
-  native compiler.
+A **Python reference implementation** lives in the separate `cmm-python` repo,
+kept at parity as an oracle — for every example it emits **byte-for-byte
+identical** C to this native compiler. Sample `.cmm` programs live in another
+separate repo, `cmm-examples`; the snippets below assume it's checked out as a
+sibling of this repo (`../cmm-examples`).
 
 ## Quick start (native compiler, no Python)
 
@@ -29,12 +29,13 @@ Build the compiler once (needs only a C compiler), then use it:
 ```sh
 cd bootstrap && ./build_cmm.sh          # produces ./cmm    (Windows: build_cmm.bat)
 
-./cmm run   examples/Hello.cmm
-./cmm build examples/Demo.cmm -o demo
+./cmm run   ../../cmm-examples/Hello.cmm
+./cmm build ../../cmm-examples/Demo.cmm -o demo
 ```
 
-`bootstrap/cmm` is a drop-in replacement for `python3 -m cmmc`: same
-`build` / `run` / `emit` / `version` commands and the same flags.
+`bootstrap/cmm` is a drop-in replacement for `python3 -m cmmc` (from
+`cmm-python`): same `build` / `run` / `emit` / `version` commands and the same
+flags.
 
 ## Portable Windows package
 
@@ -62,32 +63,37 @@ Backend resolution: `--cc <path>` → `$CMMC_CC` → **zig** (`zig` on `PATH`,
 build kit. More detail on the bundled TLS is in
 **`bootstrap/PACKAGING-windows.md`**.
 
-## Quick start (Python reference)
+## Python reference implementation
 
-Needs **Python 3.8+** and a **C compiler** on your PATH.
-
-```sh
-# Unix / macOS
-python3 -m cmmc run examples/Hello.cmm
-python3 -m cmmc build examples/Demo.cmm -o demo
-
-# Windows (Developer Command Prompt or MinGW shell)
-python -m cmmc run examples\Hello.cmm
-build.bat run examples\Hello.cmm
-```
-
-CLI (same flags on both implementations — `cmm` natively, `python -m cmmc` for
-the Python reference):
+The original Python implementation lives in the separate `cmm-python` repo
+(needs Python 3.8+ and a C compiler on PATH). Its CLI has the same shape as
+the native compiler's for the core commands:
 
 ```
-cmm build <file.cmm> [-o OUT] [--emit-c] [--keep-c] [--tls|--no-tls] [-v]
-cmm run   <file.cmm> [-v] [-- ARGS...]
-cmm emit  <file.cmm>          # write generated C and stop
+cmm build  <file.cmm> [-o OUT] [--emit-c] [--keep-c] [--tls|--no-tls] [-v]
+cmm run    <file.cmm> [-v] [-- ARGS...]
+cmm emit   <file.cmm>          # write generated C and stop
 cmm version
 ```
 
+Two commands are native-only for now (not yet mirrored in `cmm-python`):
+
+```
+cmm reload <file.cmm> [-v] [--debug] [-- ARGS...]
+                                # like run, but rebuilds and restarts
+                                # whenever a file it depends on changes
+cmm deps   <file.cmm>           # list every file <file.cmm> resolves via use
+```
+
+`reload` polls mtimes (not an OS file-change API) roughly every 300ms, so
+there's a small, imperceptible delay between saving and seeing a rebuild.
+It kills and restarts the running program on any change to the entry file
+or anything it transitively `use`s — including remote-fetched libraries.
+
 The entry file's class is the program entry point; its `main()` method runs at
-startup. `use OtherClass;` pulls in `OtherClass.cmm` from the same directory.
+startup. `use OtherClass;` pulls in `OtherClass.cmm` from the same directory
+(or its `libs/`, or `$CMMC_PATH`, or the bundled stdlib); `use "../path/To";`
+reaches a class anywhere else by path. See [docs/language.md](docs/language.md#imports).
 
 ## Editor support & debugging
 
@@ -111,13 +117,17 @@ Full docs live in [`docs/`](docs/README.md): a [language reference](docs/languag
 plus one page per library (strings, collections, JSON/Data, I/O, networking,
 system, math/date, concurrency, and each `use`-able standard library module).
 
-**AWS & data (0.8.0):** built-in [`Crypto`/`Base64`](docs/builtin-crypto.md)
+**Data & crypto (0.8.0):** built-in [`Crypto`/`Base64`](docs/builtin-crypto.md)
 (SHA-256/1, HMAC, CSPRNG), a native [`Mysql`](docs/lib-mysql.md) client
 (`mysql_native_password`, async via `run`/`wait`), PHP-style
-[`Date.date`/`gmdate`](docs/builtin-math-date.md) formatting, a PHP-style
-[`Preg`](docs/lib-preg.md) regex engine, and the
-[`Aws`](docs/lib-aws.md) (SigV4) + [`S3`](docs/lib-s3.md) libraries — SigV4 and
-S3 signing are verified against AWS's own test vectors.
+[`Date.date`/`gmdate`](docs/builtin-math-date.md) formatting, and a PHP-style
+[`Preg`](docs/lib-preg.md) regex engine — all built into this compiler.
+
+The [`Aws`](docs/lib-aws.md) library (SigV4 signing + an S3 client) lives in
+the separate `cmm-aws` repo (`use Aws;`, or `use "path/to/Aws";` if it's not
+next to your file — see [docs/language.md](docs/language.md#imports) for the
+full resolution order); SigV4 and S3 signing are verified against AWS's own
+test vectors.
 
 **TLS:** HTTPS runs on a trimmed **TLS 1.2 client** profile of vendored mbedTLS
 (ECDHE + AES-GCM with AES-NI / ARMv8 hardware acceleration, full X.509
@@ -175,7 +185,8 @@ Highlights, all implemented and exercised by the examples:
   shared mutable state; locals are type-inferred and fixed at first assignment.
 - **One operator per expression.** Compounds must be parenthesized:
   `a + (b * c)` is valid, `a + b * c` is a compile error. No precedence rules.
-- **Imports are whole classes.** `use Date;` (local) — no aliases, no wildcards.
+- **Imports are whole classes.** `use Date;`, or `use "../lib/Date";` for an
+  explicit path — no aliases, no wildcards. See [docs/language.md](docs/language.md#imports).
 - **Control flow & data.** `if/else`, `while`, `for x in items`, list literals
   `[1, 2, 3]` with `.add/.remove/.length`, dict literals `{"a": 1}` (a missing
   key returns the empty value), and a dynamic `Data` type for JSON.
@@ -195,35 +206,39 @@ Native classes available: `Console`, `String`, `Int`, `Float`, `Bool`, `List`,
 
 ## Examples
 
+Sample programs live in the separate `cmm-examples` repo (core language +
+bundled stdlib only). Each `use`-able library has its own examples in its own
+repo instead: `cmm-aws/examples/` (`AwsSign`, `S3Demo`), `cmm-totp/examples/`
+(`TotpDemo`) — each reaches its library with a plain `use "../Aws";` /
+`use "../Totp";`, no environment setup needed.
+
 | File | Shows |
 |------|-------|
-| `examples/Hello.cmm`    | minimal program |
-| `examples/Counter.cmm`  | class variables, methods, return |
-| `examples/Demo.cmm`     | lists, dicts, loops, if/else, imports, string methods |
-| `examples/Greeter.cmm`  | a second class imported by `Demo` |
-| `examples/Worker.cmm`   | `run` / `wait` concurrency |
-| `examples/Bank.cmm`     | `use` locks under thread contention (deterministic result) |
-| `examples/DataDemo.cmm` | `empty()`, `Json.decode`/`encode`, missing-key empties |
-| `examples/MemReclaim.cmm` | per-function memory reclaim (allocates ~13 GB cumulatively, peaks ~11 MB) |
-| `examples/LockReturn.cmm` | `return` inside a `use` lock auto-unlocks across threads |
-| `examples/HttpsDemo.cmm` | `Http.get` over verified HTTPS/TLS (bundled mbedTLS) |
-| `examples/StdDemo.cmm`  | the `Str` / `Arr` / `Net` / `Out` standard library |
-| `examples/JsonDemo.cmm` | JSON decode → navigate/mutate the flexible `Data` → encode + pretty |
-| `examples/Args.cmm`     | reading command-line arguments via `Sys.args()` |
-| `examples/PathDemo.cmm` | `__FILE__`/`__DIR__` constants and `Sys.cwd`/`Sys.chdir` |
-| `examples/LambdaHandler.cmm` | AWS Lambda custom-runtime handler (`Lambda.*`, `Sys.peakRss`) |
-| `examples/Deploy.cmm`   | build a Zip and deploy it with `Lambda.create` (SigV4) |
-| `examples/AwsSign.cmm`  | AWS Signature V4 signing (`use Aws;`) vs the official test vector |
-| `examples/S3Demo.cmm`   | S3 request signing + presigned URLs (`use S3;`) |
-| `examples/MysqlDemo.cmm`| native `Mysql` client — query/exec + async via `run`/`wait` |
-| `examples/DateDemo.cmm` | PHP-style `Date.date` / `Date.gmdate` formatting |
-| `examples/PregDemo.cmm` | PHP-style regex: `Preg.match`/`replace`/`split`/`test`/`quote` |
+| `Hello.cmm`    | minimal program |
+| `Counter.cmm`  | class variables, methods, return |
+| `Demo.cmm`     | lists, dicts, loops, if/else, imports, string methods |
+| `Greeter.cmm`  | a second class imported by `Demo` |
+| `Worker.cmm`   | `run` / `wait` concurrency |
+| `Bank.cmm`     | `use` locks under thread contention (deterministic result) |
+| `DataDemo.cmm` | `empty()`, `Json.decode`/`encode`, missing-key empties |
+| `MemReclaim.cmm` | per-function memory reclaim (allocates ~13 GB cumulatively, peaks ~11 MB) |
+| `LockReturn.cmm` | `return` inside a `use` lock auto-unlocks across threads |
+| `HttpsDemo.cmm` | `Http.get` over verified HTTPS/TLS (bundled mbedTLS) |
+| `StdDemo.cmm`  | the `Str` / `Arr` / `Net` / `Out` standard library |
+| `JsonDemo.cmm` | JSON decode → navigate/mutate the flexible `Data` → encode + pretty |
+| `Args.cmm`     | reading command-line arguments via `Sys.args()` |
+| `PathDemo.cmm` | `__FILE__`/`__DIR__` constants and `Sys.cwd`/`Sys.chdir` |
+| `LambdaHandler.cmm` | AWS Lambda custom-runtime handler (`Lambda.*`, `Sys.peakRss`) |
+| `Deploy.cmm`   | build a Zip and deploy it with `Lambda.create` (SigV4) |
+| `MysqlDemo.cmm`| native `Mysql` client — query/exec + async via `run`/`wait` |
+| `DateDemo.cmm` | PHP-style `Date.date` / `Date.gmdate` formatting |
+| `PregDemo.cmm` | PHP-style regex: `Preg.match`/`replace`/`split`/`test`/`quote` |
 
-Run them all:
+Run them all (from the workspace root):
 
 ```sh
 for f in Hello Counter Demo Worker Bank DataDemo; do
-    echo "== $f =="; python3 -m cmmc run examples/$f.cmm
+    echo "== $f =="; cmm/bootstrap/cmm run cmm-examples/$f.cmm
 done
 ```
 
@@ -282,7 +297,7 @@ A compiled binary receives them directly (`./myprog one two`). When using the
 `run` subcommand, pass program arguments after `--`:
 
 ```
-cmm run examples/Args.cmm -- one two three
+cmm run ../cmm-examples/Args.cmm -- one two three
 ```
 
 **Not yet provided:** `map`/`filter`/`reduce` and other callback-based helpers —
@@ -318,11 +333,13 @@ decode; the serializer bulk-copies runs that need no escaping, formats integers
 directly, and prints floats at shortest round-trip precision. On a 16.7 MB
 document (200k objects) this build measures roughly **decode 90 MB/s, encode
 120 MB/s** — about **4.2×** and **1.4×** the previous byte-at-a-time
-implementation. See `examples/JsonDemo.cmm` for a full decode → navigate → mutate
-→ encode round-trip.
+implementation. See `cmm-examples/JsonDemo.cmm` for a full decode → navigate →
+mutate → encode round-trip.
 
 
 ## Project layout
+
+This repo (`cmm`) holds just the compiler itself:
 
 ```
 bootstrap/             native C compiler (no Python dependency)
@@ -331,22 +348,19 @@ bootstrap/             native C compiler (no Python dependency)
   embedded_runtime.h   generated: runtime sources as byte arrays
   build_cmm.sh/.bat   build the native compiler (needs only a C compiler)
   cmm                  the built binary
-cmmc/                 Python compiler package (reference / oracle)
-  lexer.py             tokenizer
-  parser.py            recursive-descent parser (enforces the grouping rule)
-  ast.py               AST node definitions
-  types.py             type model + native-class signature tables
-  analyzer.py          semantic analysis, type inference, call resolution
-  codegen.py           C-- AST -> C
-  compiler.py          import resolution + C-compiler driver
-  __main__.py          CLI (build / run / emit)
 runtime/
   cmm_runtime.h       runtime API
   cmm_runtime.c       regions, tagged values, native classes, threads, sockets, TLS
-stdlib/                standard library, written in cmm (Str, Arr, Net, Out)
-examples/              sample .cmm programs
+stdlib/                standard library, written in cmm (Str, Arr, Net, Out, Request, Router)
+docs/                  language reference + one page per library
+editor/vscode/         VS Code extension (syntax + live diagnostics)
+install/               self-installer (Bootstrap.cmm)
 build.sh / build.bat   convenience wrappers
 ```
+
+The Python reference implementation (`cmm-python`), sample programs
+(`cmm-examples`), and the `use`-able `Aws`/`Totp` libraries (`cmm-aws`,
+`cmm-totp`) are separate sibling repos — see the `cmm` workspace README.
 
 ## Building on Windows
 
@@ -356,7 +370,7 @@ build.sh / build.bat   convenience wrappers
   and put `zig` on PATH (or point `CMMC_ZIG` at it).
 - cmm links `-lws2_32 -ladvapi32` (and `-lbcrypt` for TLS) automatically.
 
-Then `python -m cmmc build examples\Demo.cmm` produces `Demo.exe`. The same
+Then `cmm build ..\cmm-examples\Demo.cmm` produces `Demo.exe`. The same
 `zig cc` toolchain cross-compiles to Windows from Linux/macOS too, via
 `cmm build app.cmm --target windows-x64`.
 
@@ -413,11 +427,11 @@ honest caveats:
 - **Per-function memory reclaim** now works: each call gets its own region,
   freed on return after the result is relocated to the caller. A stress test
   that allocates ~13 GB cumulatively peaks at ~11 MB resident
-  (`examples/MemReclaim.cmm`).
+  (`cmm-examples/MemReclaim.cmm`).
 - **`return` inside a `use` lock auto-unlocks.** Any locks held are released
   (innermost first) before the function returns, so early returns from inside
-  a lock body no longer deadlock (`examples/LockReturn.cmm`).
-- **TLS / HTTPS** is supported as described above (`examples/HttpsDemo.cmm`).
+  a lock body no longer deadlock (`cmm-examples/LockReturn.cmm`).
+- **TLS / HTTPS** is supported as described above (`cmm-examples/HttpsDemo.cmm`).
 
 ## License
 

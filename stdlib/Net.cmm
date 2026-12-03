@@ -20,7 +20,7 @@ fn isUrl(target: String) -> Bool {
 fn get(target: String) -> String {
     u = Net.isUrl(target);
     if (u) {
-        r = Http.get(target);
+        let r = Http.get(target) else { return ""; }
         return r;
     }
     r = File.read(target);
@@ -28,7 +28,7 @@ fn get(target: String) -> String {
 }
 
 fn getWith(url: String, headers: List[String]) -> String {
-    r = Http.request("GET", url, headers, "");
+    let r = Http.request("GET", url, headers, "") else { return ""; }
     return r;
 }
 
@@ -44,29 +44,29 @@ fn put(target: String, data: String) -> Bool {
 }
 
 fn putWith(url: String, data: String, headers: List[String]) -> String {
-    r = Http.request("PUT", url, headers, data);
+    let r = Http.request("PUT", url, headers, data) else { return ""; }
     return r;
 }
 
 fn post(url: String, body: String) -> String {
     noh: List[String];
-    r = Http.request("POST", url, noh, body);
+    let r = Http.request("POST", url, noh, body) else { return ""; }
     return r;
 }
 
 fn postWith(url: String, body: String, headers: List[String]) -> String {
-    r = Http.request("POST", url, headers, body);
+    let r = Http.request("POST", url, headers, body) else { return ""; }
     return r;
 }
 
 fn patch(url: String, body: String) -> String {
     noh: List[String];
-    r = Http.request("PATCH", url, noh, body);
+    let r = Http.request("PATCH", url, noh, body) else { return ""; }
     return r;
 }
 
 fn patchWith(url: String, body: String, headers: List[String]) -> String {
-    r = Http.request("PATCH", url, headers, body);
+    let r = Http.request("PATCH", url, headers, body) else { return ""; }
     return r;
 }
 
@@ -82,6 +82,6 @@ fn delete(target: String) -> Bool {
 }
 
 fn deleteWith(url: String, headers: List[String]) -> String {
-    r = Http.request("DELETE", url, headers, "");
+    let r = Http.request("DELETE", url, headers, "") else { return ""; }
     return r;
 }

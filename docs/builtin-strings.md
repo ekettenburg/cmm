@@ -17,8 +17,8 @@ runtime and called directly on any string value. For higher-level helpers
 | `trim` | `() -> String` | strip leading/trailing whitespace |
 | `split` | `(sep: String) -> List[String]` | split on `sep` |
 | `replace` | `(find: String, rep: String) -> String` | replace all occurrences |
-| `toInt` | `() -> Int` | parse as integer |
-| `toFloat` | `() -> Float` | parse as float |
+| `toInt` | `() -> Int?` | parse as integer, or absent if unparseable |
+| `toFloat` | `() -> Float?` | parse as float, or absent if unparseable |
 | `toStr` | `() -> String` | identity (useful generically) |
 
 ```
@@ -26,8 +26,11 @@ s = "  Hello, World  ";
 t = s.trim();              // "Hello, World"
 parts = t.split(", ");     // ["Hello", "World"]
 yes = t.contains("World"); // true
-n = "42".toInt();          // 42
+let n = "42".toInt() else { return 1; }   // 42
 ```
+
+`toInt`/`toFloat` return absent rather than `0`/`0.0` on a parse failure —
+a real zero and "this wasn't a number" used to be indistinguishable.
 
 Concatenate with `+`; non-string operands are stringified automatically:
 
