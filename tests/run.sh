@@ -13,7 +13,7 @@ done
 # C-name safety on Windows: the generated C must still parse with <windows.h> macros in scope.
 if python3 -m ziglang version >/dev/null 2>&1; then
   "$CMM" build "$HERE/CNames.cmm" --emit-c >/dev/null 2>&1
-  if python3 -m ziglang cc -target x86_64-windows-gnu -fsyntax-only -include windows.h -I"$HERE/../runtime" "$HERE/CNames.c" 2>/dev/null; then echo "PASS CNames windows.h"; else echo "FAIL CNames windows.h"; fail=1; fi
+  if python3 -m ziglang cc -target x86_64-windows-gnu -c -o "${TMPDIR:-/tmp}/cnames.obj" -include windows.h -I"$HERE/../runtime" "$HERE/CNames.c" 2>/dev/null; then echo "PASS CNames windows.h"; else echo "FAIL CNames windows.h"; fail=1; fi
   rm -f "$HERE/CNames.c"
 fi
 exit $fail
