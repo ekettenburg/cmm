@@ -1,0 +1,6 @@
+// expect-error: reserved keyword
+class ReservedRun;
+
+fn start() {
+    run = 1;
+}

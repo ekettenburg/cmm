@@ -1,0 +1,6 @@
+// expect-error: reserved keyword
+class ReservedParam;
+
+fn go(wait: Int) {
+    return wait;
+}

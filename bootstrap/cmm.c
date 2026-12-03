@@ -568,8 +568,15 @@ static Token *P_expect_kw(Parser *P,const char *v){
     if(!P_check_kw(P,v)) P_err(P,NULL,"expected '%s' but found '%s'",v,P_cur(P)->value);
     return P_advance(P);
 }
+static int P_is_keyword(const char *v){
+    for(size_t i=0;i<sizeof(KEYWORDS)/sizeof(KEYWORDS[0]);i++) if(strcmp(KEYWORDS[i],v)==0) return 1;
+    return 0;
+}
 static Token *P_expect_id(Parser *P){
-    if(strcmp(P_cur(P)->kind,"id")!=0) P_err(P,NULL,"expected identifier but found '%s'",P_cur(P)->value);
+    if(strcmp(P_cur(P)->kind,"id")!=0){
+        if(P_is_keyword(P_cur(P)->value)) P_err(P,NULL,"'%s' is a reserved keyword and cannot be used as a name",P_cur(P)->value);
+        P_err(P,NULL,"expected identifier but found '%s'",P_cur(P)->value);
+    }
     return P_advance(P);
 }
 
@@ -883,10 +890,10 @@ static Node *parse_primary(Parser *P){
     if(strcmp(t->kind,"string")==0){ P_advance(P); Node *n=node_new(N_STRING,t->line,t->col); n->sval=t->value; return n; }
     if(P_check_kw(P,"true")){ P_advance(P); Node *n=node_new(N_BOOL,t->line,t->col); n->bval=1; return n; }
     if(P_check_kw(P,"false")){ P_advance(P); Node *n=node_new(N_BOOL,t->line,t->col); n->bval=0; return n; }
-    if(P_check_kw(P,"run")){ P_advance(P); Node *call=parse_postfix(P);
+    if(P_check_kw(P,"run")){ P_advance(P); if(P_check_op(P,"=")||P_check_op(P,",")||P_check_op(P,")")) P_err(P,t,"'run' is a reserved keyword and cannot be used as a name"); Node *call=parse_postfix(P);
         if(call->kind!=N_CALL) P_err(P,t,"'run' must be followed by a call expression");
         Node *n=node_new(N_RUN,t->line,t->col); n->a=call; return n; }
-    if(P_check_kw(P,"wait")){ P_advance(P); Node *job=parse_postfix(P);
+    if(P_check_kw(P,"wait")){ P_advance(P); if(P_check_op(P,"=")||P_check_op(P,",")||P_check_op(P,")")) P_err(P,t,"'wait' is a reserved keyword and cannot be used as a name"); Node *job=parse_postfix(P);
         Node *n=node_new(N_WAIT,t->line,t->col); n->a=job; return n; }
     if(P_match_op(P,"(")){ Node *e=parse_expression(P); P_expect_op(P,")"); return e; }
     if(P_check_op(P,"[")) return parse_list_literal(P);
