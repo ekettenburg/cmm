@@ -1402,7 +1402,14 @@ static const char *C_KEYWORDS[] = {
     "auto","break","case","char","const","continue","default","do","double",
     "else","enum","extern","float","for","goto","if","int","long","register",
     "return","short","signed","sizeof","static","struct","switch","typedef",
-    "union","unsigned","void","volatile","while","self","restrict","inline","_Bool"
+    "union","unsigned","void","volatile","while","self","restrict","inline","_Bool",
+    /* C/C++ spellings and names that <windows.h>, <stdio.h>, <errno.h> etc. define as
+       MACROS: a local called `near` or `min` would be rewritten by the preprocessor. */
+    "bool","true","false","asm","typeof","alignof","alignas","noreturn",
+    "near","far","huge","small","interface","min","max","IN","OUT","OPTIONAL",
+    "NULL","TRUE","FALSE","BOOL","BYTE","WORD","DWORD","HANDLE","CONST","VOID",
+    "CALLBACK","WINAPI","PASCAL","ERROR","EOF","errno","stdin","stdout","stderr",
+    "cdecl","stdcall","fastcall","uuid","small_"
 };
 static char *cident(const char *name){
     if(set_has(C_KEYWORDS,(int)(sizeof C_KEYWORDS/sizeof*C_KEYWORDS),name)) return sfmt("lv_%s",name);
@@ -1439,7 +1446,7 @@ static void emit(Buf *out,const char *s){ buf_add(out,s); buf_add(out,"\n"); }
 
 static char *proto(Module *m, Function *fn){
     Buf b={0};
-    buf_addf(&b,"static CmmValue %s_%s(CmmValue self",cident(m->classname),cident(fn->name));
+    buf_addf(&b,"static CmmValue %s_%s(CmmValue self",cident(m->classname),fn->name);
     for(int i=0;i<fn->nparams;i++) buf_addf(&b,", CmmValue %s",cident(fn->params[i]->name));
     buf_add(&b,")");
     return b.p;
@@ -1520,18 +1527,18 @@ static char *call_expr(Node *call, const char *recv_str, char **arg_strs, int na
     if(strcmp(kind,"self_method")==0){
         char **parts=(char**)xmalloc(sizeof(char*)*(size_t)(narg+1));
         parts[0]=(char*)self_tok; for(int i=0;i<narg;i++) parts[i+1]=arg_strs[i];
-        return sfmt("%s_%s(%s)",cident(call->target_class),cident(call->method),join_list(parts,narg+1));
+        return sfmt("%s_%s(%s)",cident(call->target_class),call->method,join_list(parts,narg+1));
     }
     if(strcmp(kind,"method")==0){
         char **parts=(char**)xmalloc(sizeof(char*)*(size_t)(narg+1));
         parts[0]=(char*)recv_str; for(int i=0;i<narg;i++) parts[i+1]=arg_strs[i];
-        return sfmt("%s_%s(%s)",cident(call->target_class),cident(call->method),join_list(parts,narg+1));
+        return sfmt("%s_%s(%s)",cident(call->target_class),call->method,join_list(parts,narg+1));
     }
     if(strcmp(kind,"static")==0){
         char **parts=(char**)xmalloc(sizeof(char*)*(size_t)(narg+1));
         parts[0]=sfmt("%s_new()",cident(call->target_class));
         for(int i=0;i<narg;i++) parts[i+1]=arg_strs[i];
-        return sfmt("%s_%s(%s)",cident(call->target_class),cident(call->method),join_list(parts,narg+1));
+        return sfmt("%s_%s(%s)",cident(call->target_class),call->method,join_list(parts,narg+1));
     }
     if(strcmp(kind,"native")==0){
         NSMethod *nm=ns_lookup(call->target_class,call->method);

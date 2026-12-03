@@ -1,0 +1,15 @@
+// Regression: locals/params named like C keywords or <windows.h> macros must compile, and
+// methods named like keywords keep their plain Class_method C name (natives rely on it).
+class CNames;
+
+fn self() -> Int { return 7; }
+fn near(far: Int, small: Int) -> Int { min = (far + small); return min; }
+
+fn main() {
+    interface = 3;
+    max = 4;
+    errno = 5;
+    IN = (interface + max);
+    sum = (((IN + errno) + near(1, 2)) + self());
+    if (sum == 22) { Console.println("PASS CNames"); } else { Console.println(("FAIL CNames " + sum)); }
+}
