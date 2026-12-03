@@ -19,6 +19,22 @@ measures roughly decode 90 MB/s, encode 120 MB/s.
 | `encode` / `stringify` | `(value: Data) -> String` | serialize compactly |
 | `pretty` | `(value: Data) -> String` | serialize with 2-space indent |
 
+## Ownership of stored values
+
+`Data.set` follows the same region rule as `Dict.set`/`List.add`: the value
+stored is copied into the region that owns the container, so it stays valid
+after the function that created it returns. This is what makes the pattern
+below safe, including when `u` is a `Data` parameter owned by the caller:
+
+```
+fn reset(u: Data) {
+    u.set("ops", []);        // the new list now belongs to u's owner
+}
+```
+
+(Earlier builds stored the value without copying, which left a dangling
+reference once the callee returned; see `tests/DataParam.cmm`.)
+
 ## Data accessors
 
 `Data` is the dynamic value. It can hold an object, array, string, number,

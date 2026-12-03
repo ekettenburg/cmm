@@ -1,0 +1,37 @@
+// Regression: storing a container into a Data-typed value from inside a
+// callee must outlive the callee's region (Data.set copies into the owner's
+// region exactly like Dict.set).
+class DataParam;
+
+fn reset(u: Data) {
+    u.set("ops", []);
+    u.set("name", "x" + "y");
+    u.set("sub", {"k": [1, 2]});
+}
+
+fn push(u: Data, v: Int) {
+    o = u.get("ops");
+    o.add(v);
+    o.add("s" + "t");
+}
+
+fn make() -> Data {
+    u = Json.decode("{}");
+    u.set("ops", []);
+    return u;
+}
+
+fn main() {
+    u = make();
+    reset(u);
+    push(u, 1);
+    reset(u);            // replace after the first callee frame is gone
+    push(u, 2);
+    push(u, 3);
+    ok = true;
+    if (u.get("ops").length() != 4) { ok = false; }
+    if (u.getStr("name") != "xy") { ok = false; }
+    if (u.path("sub.k.1") != 2) { ok = false; }
+    if (Json.encode(u.get("ops")) != "[2,\"st\",3,\"st\"]") { ok = false; }
+    if (ok) { Console.println("PASS DataParam"); } else { Console.println("FAIL DataParam"); }
+}
