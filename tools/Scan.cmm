@@ -1,0 +1,91 @@
+class Scan;
+use Out;
+
+// Scan the /24 of an IP for live hosts, optionally checking TCP ports.
+//
+//   scan 192.168.1.50
+//   scan 192.168.1.50 22 80 443 3389
+//
+// Every host is probed in parallel (one thread each) with a short timeout,
+// and only hosts that are found are printed:
+//   192.168.1.12
+//   192.168.1.20  open: 22,80
+//
+// Ports are checked on every host (so hosts that block ping but have an open
+// port still show up), each with a short Socket.connectTimeout.
+
+// One ping, 300 ms wait. A real echo reply always carries "ttl=".
+fn alive(ip: String) -> Bool {
+    cmd = "ping -c 1 -W 1 " + ip;
+    if (Sys.os() == "windows") {
+        cmd = "ping -n 1 -w 300 " + ip;
+    }
+    out = Sys.exec(cmd);
+    low = out.lower();
+    r = low.contains("ttl=");
+    return r;
+}
+
+// Probe one host. Returns the line to print, or "" if nothing was found.
+fn probe(ip: String, ports: List[Int]) -> String {
+    up = alive(ip);
+    found = "";
+    for p in ports {
+        s = Socket.connectTimeout(ip, p, 300);
+        none = empty(s);
+        if (not none) {
+            s.close();
+            if (found != "") {
+                found = found + ",";
+            }
+            found = found + p;
+        }
+    }
+    if (found == "") {
+        if (up) {
+            return ip;
+        }
+        return "";
+    }
+    r = ip + ("  open: " + found);
+    return r;
+}
+
+fn main() {
+    args = Sys.args();
+    if (args.length() < 2) {
+        Out.line("usage: scan <ip> [port port ...]");
+        Sys.exit(1);
+    }
+    octets = args.get(1).split(".");
+    if (octets.length() != 4) {
+        Out.line("bad IP: " + args.get(1));
+        Sys.exit(1);
+    }
+    base = octets.get(0) + ("." + (octets.get(1) + ("." + octets.get(2))));
+
+    ports: List[Int];
+    i = 2;
+    while (i < args.length()) {
+        let p = args.get(i).toInt() else {
+            Out.line("bad port: " + args.get(i));
+            Sys.exit(1);
+            return;
+        }
+        ports.add(p);
+        i++;
+    }
+
+    jobs: List[Job];
+    h = 1;
+    while (h < 255) {
+        jobs.add(run probe(base + ("." + h), ports));
+        h++;
+    }
+    for j in jobs {
+        line = wait j;
+        if (line != "") {
+            Out.line(line);
+        }
+    }
+}

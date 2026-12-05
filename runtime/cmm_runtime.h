@@ -261,6 +261,7 @@ CmmValue cmm_data_path(CmmValue d, CmmValue path);
 
 /* ---- Socket / Http ---- */
 CmmValue cmm_socket_connect(CmmValue host, CmmValue port);
+CmmValue cmm_socket_connect_timeout(CmmValue host, CmmValue port, CmmValue ms);
 CmmValue cmm_socket_listen(CmmValue port);
 CmmValue cmm_socket_listen_any(CmmValue port);
 CmmValue cmm_socket_accept(CmmValue sock);

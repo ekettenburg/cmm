@@ -1074,6 +1074,9 @@ CmmValue cmm_date_gmdate(CmmValue fmt, CmmValue epoch){
   #include <sys/socket.h>
   #include <netdb.h>
   #include <unistd.h>
+  #include <fcntl.h>
+  #include <errno.h>
+  #include <sys/select.h>
   typedef int sockfd_t;
   #define SOCK_BAD   (-1)
   #define CLOSESOCK(fd) close(fd)
@@ -1418,6 +1421,49 @@ static sockfd_t tcp_connect(const char *host, int port){
     freeaddrinfo(res);
     return fd;
 }
+/* connect() with a deadline: non-blocking connect + select, then back to
+   blocking mode. Used by Socket.connectTimeout. */
+static sockfd_t tcp_connect_timeout(const char *host, int port, int ms){
+    struct addrinfo hints, *res=NULL; memset(&hints,0,sizeof hints);
+    hints.ai_family=AF_UNSPEC; hints.ai_socktype=SOCK_STREAM;
+    char portstr[16]; snprintf(portstr,sizeof portstr,"%d",port);
+    if (getaddrinfo(host,portstr,&hints,&res)!=0 || !res) return SOCK_BAD;
+    sockfd_t fd = socket(res->ai_family,res->ai_socktype,res->ai_protocol);
+    if (fd==SOCK_BAD){ freeaddrinfo(res); return SOCK_BAD; }
+#ifdef _WIN32
+    u_long nb=1; ioctlsocket(fd, FIONBIO, &nb);
+#else
+    int fl=fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, fl|O_NONBLOCK);
+#endif
+    int rc = connect(fd,res->ai_addr,(int)res->ai_addrlen);
+    freeaddrinfo(res);
+    if (rc!=0){
+#ifdef _WIN32
+        int pending = (WSAGetLastError()==WSAEWOULDBLOCK);
+#else
+        int pending = (errno==EINPROGRESS);
+#endif
+        if (!pending){ CLOSESOCK(fd); return SOCK_BAD; }
+        fd_set wf, ef; FD_ZERO(&wf); FD_ZERO(&ef); FD_SET(fd,&wf); FD_SET(fd,&ef);
+        struct timeval tv; tv.tv_sec=ms/1000; tv.tv_usec=(ms%1000)*1000;
+        int n = select((int)fd+1, NULL, &wf, &ef, &tv);
+        if (n<=0 || FD_ISSET(fd,&ef)){ CLOSESOCK(fd); return SOCK_BAD; }
+        int err=0;
+#ifdef _WIN32
+        int el=(int)sizeof err;
+#else
+        socklen_t el=sizeof err;
+#endif
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, (char*)&err, &el);
+        if (err!=0){ CLOSESOCK(fd); return SOCK_BAD; }
+    }
+#ifdef _WIN32
+    nb=0; ioctlsocket(fd, FIONBIO, &nb);
+#else
+    fcntl(fd, F_SETFL, fl);
+#endif
+    return fd;
+}
 static CmmValue make_socket(sockfd_t fd){
     CmmSocket *sk=(CmmSocket*)cmm_alloc(sizeof(CmmSocket));
     sk->fd=(
@@ -1435,6 +1481,14 @@ CmmValue cmm_socket_connect(CmmValue host, CmmValue port){
     const char *h = cmm_to_string(host)->data;
     int p = (port.tag==CV_INT) ? (int)port.i : atoi(cmm_to_string(port)->data);
     sockfd_t fd = tcp_connect(h, p);
+    if (fd==SOCK_BAD) return cmm_empty();
+    return make_socket(fd);
+}
+CmmValue cmm_socket_connect_timeout(CmmValue host, CmmValue port, CmmValue ms){
+    const char *h = cmm_to_string(host)->data;
+    int p = (port.tag==CV_INT) ? (int)port.i : atoi(cmm_to_string(port)->data);
+    int t = (ms.tag==CV_INT) ? (int)ms.i : atoi(cmm_to_string(ms)->data);
+    sockfd_t fd = tcp_connect_timeout(h, p, t);
     if (fd==SOCK_BAD) return cmm_empty();
     return make_socket(fd);
 }

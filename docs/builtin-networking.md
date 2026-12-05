@@ -61,6 +61,7 @@ A TCP socket handle, obtained from `Socket.connect`.
 | Call | Signature | Description |
 |------|-----------|-------------|
 | `Socket.connect` | `(host: String, port: Int) -> Socket` | open a connection |
+| `Socket.connectTimeout` | `(host: String, port: Int, ms: Int) -> Socket` | like `connect`, but gives up (absent) after `ms` milliseconds |
 | `sock.write` | `(data: String) -> Bool` | send bytes |
 | `sock.read` | `(n: Int) -> String` | read up to `n` bytes |
 | `sock.readAll` | `() -> String` | read until the peer closes |

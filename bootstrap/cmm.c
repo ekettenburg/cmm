@@ -201,6 +201,7 @@ static void init_tables(void){
         {"Json","parse","cmm_json_decode",&T_DATA,1},
         {"Json","stringify","cmm_json_encode",&T_STRING,1},
         {"Socket","connect","cmm_socket_connect",&T_SOCKET,2},
+        {"Socket","connectTimeout","cmm_socket_connect_timeout",&T_SOCKET,3},
         {"Socket","listen","cmm_socket_listen",&T_SOCKET,1},
         {"Socket","listenAny","cmm_socket_listen_any",&T_SOCKET,1},
         {"Http","get","cmm_http_get",&T_STRING_OPT,1},
